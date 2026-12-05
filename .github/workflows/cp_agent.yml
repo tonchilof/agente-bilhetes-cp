@@ -62,9 +62,9 @@ jobs:
           BOOKING_STATUS: ${{ vars.BOOKING_STATUS || 'PENDING' }}
           RESET_STATUS: ${{ github.event.inputs.reset_status || 'false' }}
           PASSENGER_OVER_16: ${{ vars.PASSENGER_OVER_16 }}
-          PASSENGER_NIF: ${{ secrets.PASSENGER_NIF }}
 
           # Secrets Encriptados
+          PASSENGER_NIF: ${{ secrets.PASSENGER_NIF }}
           CP_PASS_CODE: ${{ secrets.CP_PASS_CODE }}
           PASSENGER_NAME: ${{ secrets.PASSENGER_NAME }}
           PASSENGER_ID_NUMBER: ${{ secrets.PASSENGER_ID_NUMBER }}
