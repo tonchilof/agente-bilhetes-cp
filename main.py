@@ -1816,9 +1816,37 @@ def attempt_ticket_purchase(
 
             final_button = find_visible_button(
                 page,
-                ["Concluir", "Finalizar", "Confirmar compra", "Emitir", "Concluir compra"],
+                [
+                    "Concluir",
+                    "Finalizar",
+                    "Confirmar compra",
+                    "Confirmar",
+                    "Emitir",
+                    "Emitir bilhete",
+                    "Concluir compra",
+                    "Finalizar compra",
+                    "Pagar",
+                ],
             )
             if final_button is None:
+                fallback_pattern = re.compile(
+                    r"concluir|finalizar|emitir|confirmar\s+compra|pagar",
+                    re.IGNORECASE,
+                )
+                cands = page.locator("button:visible, a:visible, [role='button']:visible").filter(
+                    has_text=fallback_pattern
+                )
+                for idx in range(cands.count()):
+                    cand = cands.nth(idx)
+                    txt = " ".join((cand.inner_text() or "").split())
+                    if txt and len(txt) <= 50 and not re.search(r"voltar|cancelar|anterior", txt, re.IGNORECASE):
+                        if locator_visible(cand, 700) and cand.is_enabled():
+                            final_button = cand
+                            break
+
+            if final_button is None:
+                snap = " ".join((page.locator("body").inner_text(timeout=3000) or "").split())
+                print(f"[DEBUG BOTÃO FINAL] {snap[-800:]}")
                 return False, "Botão final de emissão/conclusão não encontrado.", None
 
             print("[EMISSÃO] A submeter a compra com total confirmado de 0,00 €.")
