@@ -1796,43 +1796,90 @@ def attempt_ticket_purchase(
             # -----------------------------------------------------------------
             # F. Circuit breaker: só prosseguir se o total explícito for 0,00 €
             # -----------------------------------------------------------------
+            # -----------------------------------------------------------------
+            # F. Circuit breaker: só prosseguir se o total explícito for 0,00 €
+            # -----------------------------------------------------------------
             if not verify_zero_euro_total(page):
                 return False, "ABORTADO POR SEGURANÇA: total de 0,00 € não confirmado.", None
 
-            # Termos podem ser apresentados como checkbox. Se existir, tem de
-            # ficar selecionado. A ausência é registada, mas não se seleciona
-            # qualquer checkbox de publicidade por engano.
             terms_found = accept_terms_if_present(page)
             if not terms_found:
-                # Alguns fluxos da CP não mostram checkbox nesta etapa; só
-                # prosseguir se não houver checkbox visível por selecionar.
                 visible_checkboxes = page.locator("input[type='checkbox']:visible")
                 if visible_checkboxes.count() > 0:
                     return False, "Existe um checkbox visível de termos que não foi possível confirmar.", None
 
-            # Revalidar o total imediatamente antes de submeter.
+            # Se ainda estivermos no ecrã de reserva/resumo antes do passo 3 Pagamento,
+            # clicar em "Avançar para pagamento" é uma transição intermédia (não submissão final).
+            advance_payment_btn = find_visible_button(page, ["Avançar para pagamento"])
+            if advance_payment_btn is not None:
+                print("[PAGAMENTO] A clicar em 'Avançar para pagamento'.")
+                advance_payment_btn.click(timeout=10000)
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=12000)
+                except PlaywrightTimeoutError:
+                    pass
+                page.wait_for_timeout(1200)
+
+            # No passo 3 Pagamento podem existir campos obrigatórios visíveis (ex.: Email *).
+            curr_page_text = " ".join((page.locator("body").inner_text(timeout=4000) or "").split())
+            if "Dados para envio de bilhetes" in curr_page_text or "3 Pagamento" in curr_page_text:
+                req_inputs = page.locator("input:visible[required]")
+                for idx in range(req_inputs.count()):
+                    cand = req_inputs.nth(idx)
+                    if not (cand.input_value() or "").strip():
+                        inp_type = (cand.get_attribute("type") or "").lower()
+                        placeholder = (cand.get_attribute("placeholder") or "").lower()
+                        aria_label = (cand.get_attribute("aria-label") or "").lower()
+                        if "email" in inp_type or "email" in placeholder or "email" in aria_label or "e-mail" in aria_label:
+                            cand.scroll_into_view_if_needed(timeout=3000)
+                            cand.click(timeout=4000)
+                            cand.fill(passenger_email, timeout=5000)
+                            cand.dispatch_event("input")
+                            cand.dispatch_event("change")
+                            cand.press("Tab")
+                            page.wait_for_timeout(300)
+                            print("[PAGAMENTO] Email obrigatório preenchido em 'Dados para envio de bilhetes'.")
+
+                # Se existir um botão "Confirmar" associado a dados de faturação/envio
+                # e ainda não existir um botão explícito de concluir/emitir/pagar,
+                # confirma os dados primeiro sem marcar como submissão final.
+                confirm_section_btn = find_visible_button(page, ["Confirmar"])
+                explicit_submit_btn = find_visible_button(
+                    page,
+                    [
+                        "Concluir compra",
+                        "Finalizar compra",
+                        "Emitir bilhete",
+                        "Concluir",
+                        "Finalizar",
+                        "Emitir",
+                        "Pagar",
+                    ],
+                )
+                if confirm_section_btn is not None and explicit_submit_btn is None:
+                    print("[PAGAMENTO] A confirmar dados de envio/faturação.")
+                    confirm_section_btn.click(timeout=8000)
+                    page.wait_for_timeout(1000)
+
+            # Revalidar o total imediatamente antes da emissão final.
             if not verify_zero_euro_total(page):
                 return False, "ABORTADO POR SEGURANÇA: o total deixou de ser 0,00 €.", None
 
             final_button = find_visible_button(
                 page,
                 [
-                    "Avançar para pagamento",
-                    "Avançar",
-                    "Concluir",
-                    "Finalizar",
-                    "Confirmar compra",
-                    "Confirmar",
-                    "Emitir",
-                    "Emitir bilhete",
                     "Concluir compra",
                     "Finalizar compra",
+                    "Emitir bilhete",
+                    "Concluir",
+                    "Finalizar",
+                    "Emitir",
                     "Pagar",
                 ],
             )
             if final_button is None:
                 fallback_pattern = re.compile(
-                    r"avan[çc]ar\s+para\s+pagamento|avan[çc]ar|concluir|finalizar|emitir|confirmar\s+compra|pagar",
+                    r"concluir\s+compra|finalizar\s+compra|emitir\s+bilhete|concluir|finalizar|emitir|pagar",
                     re.IGNORECASE,
                 )
                 cands = page.locator("button:visible, a:visible, [role='button']:visible").filter(
@@ -1866,7 +1913,7 @@ def attempt_ticket_purchase(
             final_body = page.locator("body").inner_text(timeout=8000)
             final_body_normalized = " ".join(final_body.split())
             print(f"[DEBUG CONFIRMAÇÃO] {final_body_normalized[-1600:]}")
-
+            
             success_pattern = re.compile(
                 r"compra\s+(?:foi\s+)?(?:efetuada|conclu[ií]da|confirmada)\s+com\s+sucesso|"
                 r"bilhete\s+(?:foi\s+)?emitido|"
