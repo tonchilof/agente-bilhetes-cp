@@ -273,13 +273,6 @@ def _normalize_text(value: str) -> str:
     return re.sub(r"\s+", " ", without_accents).strip().lower()
 
 
-def _normalize_text(value: str) -> str:
-    """Remove acentos e normaliza espaços/minúsculas para comparação flexível."""
-    nfkd = unicodedata.normalize("NFKD", value or "")
-    without_accents = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
-    return re.sub(r"\s+", " ", without_accents).strip().lower()
-
-
 def fill_station_input(page, input_locator: Locator, station_name: str) -> bool:
     """Preenche a estação e seleciona uma sugestão do autocomplete ignorando acentos."""
     if input_locator.count() == 0:
@@ -742,6 +735,86 @@ def select_green_pass(page) -> bool:
     print("[DESCONTO] Não foi possível selecionar Passe Ferroviário Verde.")
     return False
 
+
+def select_nif_country_portugal(page) -> bool:
+    """Seleciona 'Portugal' no seletor de País do número de identificação fiscal."""
+    country_pattern = re.compile(
+        r"pa[ií]s\s+do\s+n[uú]mero\s+de\s+identifica[çc][aã]o\s+fiscal|selecione\s+o\s+pa[ií]s",
+        re.IGNORECASE,
+    )
+
+    try:
+        selects = page.locator("select")
+        for idx in range(selects.count()):
+            sel = selects.nth(idx)
+            options = sel.locator("option").all_text_contents()
+            for opt in options:
+                clean_opt = " ".join(opt.split())
+                if re.fullmatch(r"portugal", _normalize_text(clean_opt)):
+                    sel.select_option(label=opt)
+                    print(f"[NIF] País selecionado no <select>: {clean_opt}")
+                    return True
+    except Exception as exc:
+        print(f"[AVISO NIF] Erro ao verificar <select> de país: {exc}")
+
+    triggers = []
+    try:
+        lbl = page.locator("label, span, div, p").filter(has_text=country_pattern)
+        for idx in range(min(lbl.count(), 8)):
+            el = lbl.nth(idx)
+            if not locator_visible(el, 500):
+                continue
+            container = el
+            for _ in range(4):
+                container = container.locator("..")
+                if container.count() == 0:
+                    break
+                trig = container.locator(
+                    "[role='combobox']:visible, [aria-haspopup='listbox']:visible, button:visible, [class*='select']:visible, [class*='dropdown']:visible"
+                ).first
+                if trig.count() > 0 and locator_visible(trig, 400):
+                    triggers.append(trig)
+                    break
+    except Exception:
+        pass
+
+    fallback_trigs = page.locator("[role='combobox']:visible, [aria-haspopup='listbox']:visible")
+    for idx in range(min(fallback_trigs.count(), 8)):
+        t = fallback_trigs.nth(idx)
+        try:
+            txt = _normalize_text(t.inner_text(timeout=400) or "")
+            if "selecione o pais" in txt or "pais" in txt:
+                triggers.append(t)
+        except Exception:
+            continue
+
+    for trig in triggers:
+        try:
+            trig.scroll_into_view_if_needed(timeout=3000)
+            trig.click(timeout=4000, force=True)
+            page.wait_for_timeout(600)
+
+            options = page.locator(
+                "[role='option']:visible, [role='menuitem']:visible, li:visible, button:visible, div:visible, span:visible"
+            )
+            for opt_idx in range(min(options.count(), 160)):
+                opt = options.nth(opt_idx)
+                try:
+                    opt_txt = " ".join((opt.inner_text(timeout=300) or "").split())
+                    if opt_txt and len(opt_txt) <= 60 and re.fullmatch(r"portugal", _normalize_text(opt_txt)):
+                        opt.click(timeout=4000, force=True)
+                        page.wait_for_timeout(500)
+                        print(f"[NIF] País selecionado: {opt_txt}")
+                        return True
+                except Exception:
+                    continue
+        except Exception:
+            continue
+
+    print("[AVISO NIF] Não foi possível selecionar 'Portugal' na lista de países.")
+    return False
+
+
 def find_additional_info_input(page) -> Locator | None:
     """Localiza o <input> associado a 'Informação adicional' por vários caminhos."""
     label_pattern = re.compile(r"informa[çc][aã]o\s+adicional", re.IGNORECASE)
@@ -888,6 +961,7 @@ def find_name_input(page) -> Locator | None:
                         continue
                     c_cx = box["x"] + box["width"] / 2
                     c_cy = box["y"] + box["height"] / 2
+                    # Aceita campos à direita na mesma linha ou logo abaixo
                     same_row_right = abs(c_cy - t_cy) < 60 and c_cx >= t_box["x"]
                     below_near = 0 <= (c_cy - t_cy) < 140 and abs(c_cx - t_cx) < 350
                     if same_row_right or below_near:
@@ -1042,41 +1116,6 @@ def continue_as_guest_if_prompted(page) -> tuple[bool, str]:
 
     return True, "Não foi detetado ecrã de autenticação após espera."
 
-    try:
-        print("[CONVIDADO] A selecionar 'Continuar como convidado'.")
-        guest_button.scroll_into_view_if_needed(timeout=5000)
-        guest_button.click(timeout=10000)
-        try:
-            page.wait_for_load_state("domcontentloaded", timeout=12000)
-        except PlaywrightTimeoutError:
-            pass
-        try:
-            page.wait_for_load_state("networkidle", timeout=8000)
-        except PlaywrightTimeoutError:
-            pass
-        page.wait_for_timeout(1200)
-    except Exception as exc:
-        return False, f"Não foi possível selecionar 'Continuar como convidado': {exc}"
-
-    try:
-        updated_body = " ".join(page.locator("body").inner_text(timeout=7000).split())
-    except Exception as exc:
-        return False, f"Não foi possível validar a continuação como convidado: {exc}"
-
-    still_on_auth = (
-        auth_pattern.search(updated_body) is not None
-        and guest_pattern.search(updated_body) is not None
-        and page.url.rstrip("/").endswith("/autenticacao")
-    )
-    if still_on_auth:
-        return False, (
-            "A opção 'Continuar como convidado' foi acionada, mas a CP manteve "
-            f"a página de autenticação. URL: {page.url}. Ecrã: {updated_body[-900:]}"
-        )
-
-    print(f"[CONVIDADO] Continuação como convidado iniciada. URL: {page.url}")
-    return True, "Continuação como convidado iniciada."
-
 
 def prepare_intermediate_purchase_step(page) -> tuple[bool, str]:
     """Confirma declarações da página-resumo e avança para os dados do passageiro."""
@@ -1121,14 +1160,6 @@ def prepare_intermediate_purchase_step(page) -> tuple[bool, str]:
         if not set_checkbox_for_statement(page, age_pattern, "Mais de 16 anos"):
             return False, "Não foi possível confirmar a declaração de idade."
 
-    # O resumo da CP pode estar dentro de um elemento com role="dialog".
-    # Esse contentor é a própria página de resumo (inclui declarações e o botão
-    # de avanço), não uma janela que deva ser fechada. Não chamar
-    # dismiss_blocking_modal() aqui: a função interpretaria o resumo como modal
-    # bloqueador por não existir um botão X/Fechar.
-
-    # Voltar a localizar o botão após as caixas de seleção, pois a página pode
-    # atualizar o estado do controlo dinamicamente.
     advance_button = page.get_by_role("button", name=advance_pattern).last
     if advance_button.count() == 0 or not locator_visible(advance_button, 2500):
         advance_button = page.get_by_role("link", name=advance_pattern).last
@@ -1138,8 +1169,6 @@ def prepare_intermediate_purchase_step(page) -> tuple[bool, str]:
     print("[COMPRA] A validar o botão 'Avançar para compra'.")
     try:
         advance_button.scroll_into_view_if_needed(timeout=5000)
-        # trial=True verifica se o botão está realmente acionável e se algum
-        # overlay o interceta, sem executar a ação duas vezes.
         advance_button.click(trial=True, timeout=6000)
     except Exception as exc:
         return False, (
@@ -1197,9 +1226,6 @@ def accept_terms_if_present(page) -> bool:
             if checkbox.count() > 0:
                 try:
                     if not checkbox.is_checked():
-                        # Em muitos formulários o input está visualmente oculto;
-                        # clicar no respetivo label é mais fiável e não toca nos
-                        # checkboxes de publicidade.
                         label.click(timeout=3000)
                     if checkbox.is_checked():
                         return True
@@ -1213,7 +1239,6 @@ def accept_terms_if_present(page) -> bool:
     except Exception:
         pass
 
-    # Fallback pelo nome acessível, sem selecionar checkboxes de marketing.
     checkbox = page.get_by_role(
         "checkbox",
         name=re.compile(r"termos|condições gerais|condicoes gerais", re.IGNORECASE),
@@ -1226,7 +1251,6 @@ def accept_terms_if_present(page) -> bool:
     except Exception:
         pass
 
-    # Algumas versões do portal não apresentam checkbox nesta etapa.
     print("[TERMOS] Não foi encontrado um checkbox de termos identificado por texto.")
     return False
 
@@ -1281,15 +1305,16 @@ def attempt_ticket_purchase(
         "PASSENGER_NAME",
         "PASSENGER_ID_NUMBER",
         "PASSENGER_EMAIL",
+        "PASSENGER_NIF",
     )
     config = {name: get_config_value(name) for name in config_names}
     missing = [name for name, value in config.items() if not value]
     if missing:
         return (
             False,
-            "Dados do passageiro em falta no ambiente do workflow/GitHub Variables: "
+            "Dados do passageiro em falta no ambiente do workflow/GitHub Secrets/Variables: "
             + ", ".join(missing)
-            + ". Para GitHub Variables, GH_PAT tem de ter permissão Actions: Variables read.",
+            + ". Verifique os Secrets/variáveis do repositório e do workflow.",
             None,
         )
 
@@ -1297,6 +1322,7 @@ def attempt_ticket_purchase(
     passenger_name = config["PASSENGER_NAME"]
     passenger_id = config["PASSENGER_ID_NUMBER"]
     passenger_email = config["PASSENGER_EMAIL"]
+    passenger_nif = config["PASSENGER_NIF"]
 
     try:
         date_obj = datetime.strptime(trip_date, "%Y-%m-%d")
@@ -1390,7 +1416,6 @@ def attempt_ticket_purchase(
             date_input.press("Tab")
             print(f"[FORM] Data preenchida: {cp_date_str}")
 
-            # Esperar pela abertura oficial, se a execução começou antes.
             if wait_until_dt is not None:
                 now = datetime.now(LISBON_TZ)
                 seconds_to_wait = (wait_until_dt - now).total_seconds()
@@ -1464,7 +1489,6 @@ def attempt_ticket_purchase(
             # -----------------------------------------------------------------
             buy_button = find_visible_button(page, ["Comprar"])
             if buy_button is None:
-                # Alguns elementos do portal podem não expor role=button.
                 buy_button = page.get_by_text("Comprar", exact=True).last
                 if not locator_visible(buy_button, 5000):
                     return False, "Botão 'Comprar' não encontrado.", None
@@ -1483,13 +1507,9 @@ def attempt_ticket_purchase(
             if "Não foi possível iniciar o processo de compra" in body_text:
                 return False, "A CP indicou que não foi possível iniciar o processo de compra.", None
 
-            # O portal CP apresenta primeiro um ecrã-resumo, com declarações
-            # obrigatórias e o botão "Avançar para compra". Só depois desse
-            # passo é disponibilizado o formulário do passageiro.
             step_ok, step_details = prepare_intermediate_purchase_step(page)
             if not step_ok:
                 return False, step_details, None
-
 
             # -----------------------------------------------------------------
             # D. Dados do passageiro e Passe Ferroviário Verde
@@ -1547,7 +1567,6 @@ def attempt_ticket_purchase(
             except Exception as exc:
                 return False, f"Não foi possível preencher o nome do passageiro: {exc}", None
 
-            
             if not fill_required_field(page, email_selectors, passenger_email, "E-mail"):
                 return False, "Não foi possível preencher o e-mail do passageiro.", None
 
@@ -1649,15 +1668,12 @@ def attempt_ticket_purchase(
             except Exception as exc:
                 print(f"[AVISO DESCONTO] Erro ao abrir/selecionar desconto: {exc}")
 
-
             if not discount_selected:
                 return False, "Não foi possível selecionar Passe Ferroviário Verde.", None
 
-            
             page.wait_for_timeout(500)
             extra_info = None
 
-            # Procurar primeiro qualquer campo obrigatório visível que ainda esteja vazio
             req_inputs = page.locator("input:visible[required]")
             for idx in range(req_inputs.count()):
                 cand = req_inputs.nth(idx)
@@ -1690,8 +1706,72 @@ def attempt_ticket_purchase(
                     )
                 print("[PASSE] Campo 'Informação adicional' não presente neste ecrã; a prosseguir.")
 
-            
-            # Garantir clique no botão 'Avançar' do formulário de passageiros
+            # -----------------------------------------------------------------
+            # D2. País do NIF (Portugal) e Número de identificação fiscal
+            # -----------------------------------------------------------------
+            select_nif_country_portugal(page)
+            page.wait_for_timeout(300)
+
+            nif_input = None
+            nif_selectors = [
+                "input[name*='nif' i]",
+                "input[id*='nif' i]",
+                "input[aria-label*='identificação fiscal' i]",
+                "input[aria-label*='identificacao fiscal' i]",
+                "input[placeholder*='fiscal' i]",
+            ]
+            cand_nif = first_existing(page, nif_selectors)
+            if cand_nif is not None and locator_visible(cand_nif, 1000):
+                nif_input = cand_nif
+
+            if nif_input is None:
+                nif_lbl = page.locator("label, span, div, p").filter(
+                    has_text=re.compile(r"n[uú]mero\s+de\s+identifica[çc][aã]o\s+fiscal", re.IGNORECASE)
+                )
+                for idx in range(min(nif_lbl.count(), 8)):
+                    lbl = nif_lbl.nth(idx)
+                    try:
+                        if not locator_visible(lbl, 500):
+                            continue
+                        container = lbl
+                        for _ in range(5):
+                            container = container.locator("..")
+                            if container.count() == 0:
+                                break
+                            inp = container.locator(
+                                "input:visible:not([type='hidden']):not([type='checkbox']):not([type='radio'])"
+                            ).first
+                            if inp.count() > 0 and locator_visible(inp, 500):
+                                nif_input = inp
+                                break
+                        if nif_input is not None:
+                            break
+                    except Exception:
+                        continue
+
+            if nif_input is None:
+                vis_all = page.locator("input:visible")
+                for idx in range(vis_all.count()):
+                    inp = vis_all.nth(idx)
+                    inp_type = (inp.get_attribute("type") or "").lower()
+                    if inp_type in ("text", "tel", "number", "") and not (inp.input_value() or "").strip():
+                        nif_input = inp
+
+            if nif_input is not None:
+                try:
+                    nif_input.scroll_into_view_if_needed(timeout=3000)
+                    nif_input.click(timeout=4000)
+                    nif_input.fill(passenger_nif, timeout=5000)
+                    nif_input.dispatch_event("input")
+                    nif_input.dispatch_event("change")
+                    nif_input.press("Tab")
+                    page.wait_for_timeout(300)
+                    print("[NIF] Número de identificação fiscal preenchido.")
+                except Exception as exc:
+                    return False, f"Não foi possível preencher o NIF: {exc}", None
+            else:
+                print("[AVISO NIF] Campo 'Número de identificação fiscal' não localizado neste ecrã.")
+
             advance_passenger_btn = find_visible_button(page, ["Avançar", "Continuar", "Seguinte"])
             if advance_passenger_btn is None:
                 return False, "Botão 'Avançar' do formulário de passageiros não encontrado.", None
@@ -1775,8 +1855,6 @@ def attempt_ticket_purchase(
                     None,
                 )
 
-
-
             # -----------------------------------------------------------------
             # E. Carruagem/lugar e resumo
             # -----------------------------------------------------------------
@@ -1792,10 +1870,7 @@ def attempt_ticket_purchase(
                     page.wait_for_timeout(1200)
                 except Exception as exc:
                     print(f"[AVISO LUGAR] Não foi possível avançar após a seleção de lugar: {exc}")
-                    
-            # -----------------------------------------------------------------
-            # F. Circuit breaker: só prosseguir se o total explícito for 0,00 €
-            # -----------------------------------------------------------------
+
             # -----------------------------------------------------------------
             # F. Circuit breaker: só prosseguir se o total explícito for 0,00 €
             # -----------------------------------------------------------------
@@ -1808,8 +1883,6 @@ def attempt_ticket_purchase(
                 if visible_checkboxes.count() > 0:
                     return False, "Existe um checkbox visível de termos que não foi possível confirmar.", None
 
-            # Se ainda estivermos no ecrã de reserva/resumo antes do passo 3 Pagamento,
-            # clicar em "Avançar para pagamento" é uma transição intermédia (não submissão final).
             advance_payment_btn = find_visible_button(page, ["Avançar para pagamento"])
             if advance_payment_btn is not None:
                 print("[PAGAMENTO] A clicar em 'Avançar para pagamento'.")
@@ -1820,7 +1893,6 @@ def attempt_ticket_purchase(
                     pass
                 page.wait_for_timeout(1200)
 
-            # No passo 3 Pagamento podem existir campos obrigatórios visíveis (ex.: Email *).
             curr_page_text = " ".join((page.locator("body").inner_text(timeout=4000) or "").split())
             if "Dados para envio de bilhetes" in curr_page_text or "3 Pagamento" in curr_page_text:
                 req_inputs = page.locator("input:visible[required]")
@@ -1840,9 +1912,6 @@ def attempt_ticket_purchase(
                             page.wait_for_timeout(300)
                             print("[PAGAMENTO] Email obrigatório preenchido em 'Dados para envio de bilhetes'.")
 
-                # Se existir um botão "Confirmar" associado a dados de faturação/envio
-                # e ainda não existir um botão explícito de concluir/emitir/pagar,
-                # confirma os dados primeiro sem marcar como submissão final.
                 confirm_section_btn = find_visible_button(page, ["Confirmar"])
                 explicit_submit_btn = find_visible_button(
                     page,
@@ -1861,7 +1930,6 @@ def attempt_ticket_purchase(
                     confirm_section_btn.click(timeout=8000)
                     page.wait_for_timeout(1000)
 
-            # Revalidar o total imediatamente antes da emissão final.
             if not verify_zero_euro_total(page):
                 return False, "ABORTADO POR SEGURANÇA: o total deixou de ser 0,00 €.", None
 
@@ -1899,8 +1967,6 @@ def attempt_ticket_purchase(
                 return False, "Botão final de emissão/conclusão não encontrado.", None
 
             print("[EMISSÃO] A submeter a compra com total confirmado de 0,00 €.")
-            # A partir daqui, qualquer falha é tratada como estado incerto para
-            # impedir uma segunda tentativa automática que possa duplicar a compra.
             final_submit_attempted = True
             final_button.click(timeout=10000)
 
@@ -1913,7 +1979,7 @@ def attempt_ticket_purchase(
             final_body = page.locator("body").inner_text(timeout=8000)
             final_body_normalized = " ".join(final_body.split())
             print(f"[DEBUG CONFIRMAÇÃO] {final_body_normalized[-1600:]}")
-            
+
             success_pattern = re.compile(
                 r"compra\s+(?:foi\s+)?(?:efetuada|conclu[ií]da|confirmada)\s+com\s+sucesso|"
                 r"bilhete\s+(?:foi\s+)?emitido|"
@@ -2005,9 +2071,6 @@ def main() -> None:
 
     now = datetime.now(LISBON_TZ)
 
-    # Início 10 minutos antes para permitir abrir o portal; tentativa exata na
-    # abertura prevista (24 horas antes da partida); manter tentativas durante
-    # 3 horas após a abertura, tal como definido pela janela abaixo.
     window_pre_start = departure_dt - timedelta(hours=24, minutes=10)
     window_open_exact = departure_dt - timedelta(hours=24) + timedelta(seconds=1)
     window_end = departure_dt - timedelta(hours=21)
@@ -2083,9 +2146,9 @@ def main() -> None:
                 ),
             )
         else:
-            # Antes da submissão final, uma falha é segura para nova tentativa.
             print(f"[TENTATIVA SEM SUCESSO] {details}. Será tentado novamente no próximo ciclo.")
 
 
 if __name__ == "__main__":
     main()
+```[cite: 3]
