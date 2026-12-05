@@ -1817,6 +1817,8 @@ def attempt_ticket_purchase(
             final_button = find_visible_button(
                 page,
                 [
+                    "Avançar para pagamento",
+                    "Avançar",
                     "Concluir",
                     "Finalizar",
                     "Confirmar compra",
@@ -1830,7 +1832,7 @@ def attempt_ticket_purchase(
             )
             if final_button is None:
                 fallback_pattern = re.compile(
-                    r"concluir|finalizar|emitir|confirmar\s+compra|pagar",
+                    r"avan[çc]ar\s+para\s+pagamento|avan[çc]ar|concluir|finalizar|emitir|confirmar\s+compra|pagar",
                     re.IGNORECASE,
                 )
                 cands = page.locator("button:visible, a:visible, [role='button']:visible").filter(
@@ -1839,7 +1841,7 @@ def attempt_ticket_purchase(
                 for idx in range(cands.count()):
                     cand = cands.nth(idx)
                     txt = " ".join((cand.inner_text() or "").split())
-                    if txt and len(txt) <= 50 and not re.search(r"voltar|cancelar|anterior", txt, re.IGNORECASE):
+                    if txt and len(txt) <= 50 and not re.search(r"voltar|cancelar|anterior|alterar", txt, re.IGNORECASE):
                         if locator_visible(cand, 700) and cand.is_enabled():
                             final_button = cand
                             break
