@@ -1917,6 +1917,7 @@ def attempt_ticket_purchase(
                 page.wait_for_timeout(1200)
 
             curr_page_text = " ".join((page.locator("body").inner_text(timeout=4000) or "").split())
+            final_button = None
             if "Dados para envio de bilhetes" in curr_page_text or "3 Pagamento" in curr_page_text:
                 # 1. Garantir preenchimento de campos obrigatórios visíveis (Email * e NIF *)
                 req_inputs = page.locator("input:visible[required]")
@@ -1989,6 +1990,7 @@ def attempt_ticket_purchase(
                                     ],
                                 )
                                 if btn_ready is not None:
+                                    final_button = btn_ready
                                     break
                             page.wait_for_timeout(600)
                     else:
