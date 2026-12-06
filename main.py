@@ -272,9 +272,19 @@ def _normalize_text(value: str) -> str:
     without_accents = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
     return re.sub(r"\s+", " ", without_accents).strip().lower()
 
+def _normalize_station_name(value: str) -> str:
+    """Normaliza acentos, espaços e variantes de hífen."""
+    text = _normalize_text(value)
+    text = re.sub(r"[\u2010-\u2015\u2212]", "-", text)
+    text = re.sub(r"\s*-\s*", "-", text)
+    return text
 
 def fill_station_input(page, input_locator: Locator, station_name: str) -> bool:
-    """Preenche a estação e seleciona uma sugestão do autocomplete ignorando acentos."""
+    """
+    Seleciona exclusivamente a estação cujo nome corresponde
+    exatamente ao solicitado. Nunca aceita correspondências parciais.
+    """
+
     if input_locator.count() == 0:
         print(f"[FORM] Campo da estação não encontrado: {station_name}")
         return False
@@ -284,62 +294,132 @@ def fill_station_input(page, input_locator: Locator, station_name: str) -> bool:
         "[role='listbox'] [role='option']",
         ".ui-autocomplete li",
         "[class*='autocomplete'] li",
-        "[class*='autocomplete'] [role='option']",
         "[class*='suggestion']",
         "[class*='dropdown'] li",
         "[class*='dropdown'] [role='option']",
         "ul li",
     ]
-    target_norm = _normalize_text(station_name)
-    keywords = [w for w in target_norm.replace("-", " ").split() if len(w) >= 3]
-    primary_token = keywords[-1] if keywords else target_norm
+
+    target_norm = _normalize_station_name(station_name)
 
     for attempt in range(1, 5):
         try:
-            page.wait_for_timeout(400 if attempt == 1 else 800)
             input_locator.scroll_into_view_if_needed(timeout=4000)
             input_locator.click(timeout=5000)
+
             page.keyboard.press("Control+A")
             page.keyboard.press("Backspace")
-            page.wait_for_timeout(250)
-            query_text = station_name if attempt <= 2 else (keywords[-1] if keywords else station_name)
-            input_locator.press_sequentially(query_text, delay=100)
+
+            page.wait_for_timeout(300)
+
+            # Nunca abreviar o nome da estação nas tentativas seguintes.
+            input_locator.press_sequentially(
+                station_name,
+                delay=100
+            )
+
             page.wait_for_timeout(2200)
 
-            all_suggestions = page.locator(", ".join(suggestion_selectors))
+            all_suggestions = page.locator(
+                ", ".join(suggestion_selectors)
+            )
+
             total = min(all_suggestions.count(), 60)
 
-            best_suggestion = None
-            seen_texts: list[str] = []
+            exact_match = None
+            seen_texts = []
+
             for idx in range(total):
-                cand = all_suggestions.nth(idx)
+                candidate = all_suggestions.nth(idx)
+
                 try:
-                    if not locator_visible(cand, 500):
+                    if not locator_visible(candidate, 400):
                         continue
-                    cand_text = " ".join((cand.inner_text() or "").split())
-                    if not cand_text or len(cand_text) > 120:
+
+                    candidate_text = " ".join(
+                        (candidate.inner_text() or "").split()
+                    )
+
+                    if not candidate_text or len(candidate_text) > 120:
                         continue
-                    seen_texts.append(cand_text)
-                    cand_norm = _normalize_text(cand_text)
-                    if target_norm in cand_norm or (primary_token and primary_token in cand_norm):
-                        best_suggestion = cand
+
+                    seen_texts.append(candidate_text)
+
+                    candidate_norm = _normalize_station_name(
+                        candidate_text
+                    )
+
+                    # Correspondência integral obrigatória.
+                    if candidate_norm == target_norm:
+                        exact_match = candidate
                         break
+
                 except Exception:
                     continue
 
-            if best_suggestion is not None:
-                chosen_label = " ".join((best_suggestion.inner_text() or "").split())
-                best_suggestion.click(timeout=5000)
-                page.wait_for_timeout(400)
-                print(f"[FORM] Estação selecionada para '{station_name}': {chosen_label}")
-                return True
+            if exact_match is None:
+                print(
+                    f"[AVISO FORM] Tentativa {attempt}: "
+                    f"não existe correspondência EXATA para "
+                    f"'{station_name}'. "
+                    f"Sugestões: {seen_texts[:12]}"
+                )
+                continue
+
+            chosen_label = " ".join(
+                (exact_match.inner_text() or "").split()
+            )
 
             print(
-                f"[AVISO FORM] Tentativa {attempt}: sugestão não encontrada para '{station_name}'. "
-                f"Sugestões visíveis: {seen_texts[:6]}"
+                f"[FORM] Correspondência exata encontrada: "
+                f"'{chosen_label}'."
             )
+
+            exact_match.click(timeout=5000)
+            page.wait_for_timeout(600)
+
+            # Verificar o valor efetivamente colocado no campo.
+            try:
+                selected_value = input_locator.input_value(
+                    timeout=3000
+                ).strip()
+
+                if selected_value:
+                    if (
+                        _normalize_station_name(selected_value)
+                        != target_norm
+                    ):
+                        print(
+                            f"[ERRO FORM] Estação selecionada "
+                            f"'{selected_value}' diferente da "
+                            f"pretendida '{station_name}'."
+                        )
+                        return False
+
+            except Exception as exc:
+                print(
+                    f"[AVISO FORM] Não foi possível validar "
+                    f"o valor final do campo: {exc}"
+                )
+                return False
+
+            print(
+                f"[FORM] Estação selecionada e validada: "
+                f"{station_name}"
+            )
+
+            return True
+
         except Exception as exc:
-            print(f"[AVISO FORM] Tentativa {attempt} para '{station_name}': {exc}")
+            print(
+                f"[AVISO FORM] Tentativa {attempt} "
+                f"para '{station_name}': {exc}"
+            )
+
+    print(
+        f"[ERRO FORM] Não foi possível selecionar a estação "
+        f"exata '{station_name}'. Pesquisa abortada."
+    )
 
     return False
 
