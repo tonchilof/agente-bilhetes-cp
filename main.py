@@ -1710,45 +1710,34 @@ def attempt_ticket_purchase(
             # D2. País do NIF (Portugal) e Número de identificação fiscal
             # -----------------------------------------------------------------
             select_nif_country_portugal(page)
-            page.wait_for_timeout(300)
+            page.wait_for_timeout(500)
 
             nif_input = None
-            nif_selectors = [
-                "input[name*='nif' i]",
-                "input[id*='nif' i]",
-                "input[aria-label*='identificação fiscal' i]",
-                "input[aria-label*='identificacao fiscal' i]",
-                "input[placeholder*='fiscal' i]",
-            ]
-            cand_nif = first_existing(page, nif_selectors)
-            if cand_nif is not None and locator_visible(cand_nif, 1000):
-                nif_input = cand_nif
 
+            # 1. Como todos os campos obrigatórios anteriores já foram preenchidos,
+            # o campo NIF * (que se torna required após escolher Portugal) é o
+            # único input:visible[required] ainda vazio.
+            req_inputs = page.locator("input:visible[required]")
+            for idx in range(req_inputs.count()):
+                cand = req_inputs.nth(idx)
+                if not (cand.input_value() or "").strip():
+                    nif_input = cand
+                    break
+
+            # 2. Fallback por atributos diretos
             if nif_input is None:
-                nif_lbl = page.locator("label, span, div, p").filter(
-                    has_text=re.compile(r"n[uú]mero\s+de\s+identifica[çc][aã]o\s+fiscal", re.IGNORECASE)
-                )
-                for idx in range(min(nif_lbl.count(), 8)):
-                    lbl = nif_lbl.nth(idx)
-                    try:
-                        if not locator_visible(lbl, 500):
-                            continue
-                        container = lbl
-                        for _ in range(5):
-                            container = container.locator("..")
-                            if container.count() == 0:
-                                break
-                            inp = container.locator(
-                                "input:visible:not([type='hidden']):not([type='checkbox']):not([type='radio'])"
-                            ).first
-                            if inp.count() > 0 and locator_visible(inp, 500):
-                                nif_input = inp
-                                break
-                        if nif_input is not None:
-                            break
-                    except Exception:
-                        continue
+                nif_selectors = [
+                    "input[name*='nif' i]",
+                    "input[id*='nif' i]",
+                    "input[aria-label*='identificação fiscal' i]",
+                    "input[aria-label*='identificacao fiscal' i]",
+                    "input[placeholder*='fiscal' i]",
+                ]
+                cand_nif = first_existing(page, nif_selectors)
+                if cand_nif is not None and locator_visible(cand_nif, 1000):
+                    nif_input = cand_nif
 
+            # 3. Fallback: último input visível de texto/número ainda vazio
             if nif_input is None:
                 vis_all = page.locator("input:visible")
                 for idx in range(vis_all.count()):
