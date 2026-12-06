@@ -1884,6 +1884,7 @@ def attempt_ticket_purchase(
 
             curr_page_text = " ".join((page.locator("body").inner_text(timeout=4000) or "").split())
             if "Dados para envio de bilhetes" in curr_page_text or "3 Pagamento" in curr_page_text:
+                # 1. Garantir preenchimento de campos obrigatórios visíveis (Email * e NIF *)
                 req_inputs = page.locator("input:visible[required]")
                 for idx in range(req_inputs.count()):
                     cand = req_inputs.nth(idx)
@@ -1891,7 +1892,11 @@ def attempt_ticket_purchase(
                         inp_type = (cand.get_attribute("type") or "").lower()
                         placeholder = (cand.get_attribute("placeholder") or "").lower()
                         aria_label = (cand.get_attribute("aria-label") or "").lower()
-                        if "email" in inp_type or "email" in placeholder or "email" in aria_label or "e-mail" in aria_label:
+                        inp_name = (cand.get_attribute("name") or "").lower()
+                        inp_id = (cand.get_attribute("id") or "").lower()
+                        meta = f"{inp_type} {placeholder} {aria_label} {inp_name} {inp_id}"
+
+                        if "email" in meta or "e-mail" in meta:
                             cand.scroll_into_view_if_needed(timeout=3000)
                             cand.click(timeout=4000)
                             cand.fill(passenger_email, timeout=5000)
@@ -1900,7 +1905,18 @@ def attempt_ticket_purchase(
                             cand.press("Tab")
                             page.wait_for_timeout(300)
                             print("[PAGAMENTO] Email obrigatório preenchido em 'Dados para envio de bilhetes'.")
+                        else:
+                            # Outro campo obrigatório vazio na faturação (ex.: Número de identificação fiscal *)
+                            cand.scroll_into_view_if_needed(timeout=3000)
+                            cand.click(timeout=4000)
+                            cand.fill(passenger_nif, timeout=5000)
+                            cand.dispatch_event("input")
+                            cand.dispatch_event("change")
+                            cand.press("Tab")
+                            page.wait_for_timeout(300)
+                            print("[PAGAMENTO] NIF obrigatório preenchido em 'Dados para faturação'.")
 
+                # 2. Confirmar dados de envio/faturação e aguardar o fim do carregamento
                 confirm_section_btn = find_visible_button(page, ["Confirmar"])
                 explicit_submit_btn = find_visible_button(
                     page,
@@ -1916,24 +1932,35 @@ def attempt_ticket_purchase(
                 )
                 if confirm_section_btn is not None and explicit_submit_btn is None:
                     print("[PAGAMENTO] A confirmar dados de envio/faturação.")
-                    confirm_section_btn.click(timeout=8000)
-                    page.wait_for_timeout(1000)
+                    confirm_section_btn.scroll_into_view_if_needed(timeout=3000)
+                    if confirm_section_btn.is_enabled(timeout=5000):
+                        confirm_section_btn.click(timeout=8000)
+                        page.wait_for_timeout(800)
 
-            if not verify_zero_euro_total(page):
-                return False, "ABORTADO POR SEGURANÇA: o total deixou de ser 0,00 €.", None
+                        # Aguardar que "Por favor aguarde um momento..." desapareça e apareça o botão final
+                        wait_deadline = time.monotonic() + 20
+                        while time.monotonic() < wait_deadline:
+                            txt_now = " ".join((page.locator("body").inner_text(timeout=3000) or "").split())
+                            if "Por favor aguarde um momento" not in txt_now:
+                                btn_ready = find_visible_button(
+                                    page,
+                                    [
+                                        "Concluir compra",
+                                        "Finalizar compra",
+                                        "Emitir bilhete",
+                                        "Concluir",
+                                        "Finalizar",
+                                        "Emitir",
+                                        "Pagar",
+                                    ],
+                                )
+                                if btn_ready is not None:
+                                    break
+                            page.wait_for_timeout(600)
+                    else:
+                        print("[AVISO PAGAMENTO] Botão 'Confirmar' de faturação estava desativado.")
 
-            final_button = find_visible_button(
-                page,
-                [
-                    "Concluir compra",
-                    "Finalizar compra",
-                    "Emitir bilhete",
-                    "Concluir",
-                    "Finalizar",
-                    "Emitir",
-                    "Pagar",
-                ],
-            )
+            
             if final_button is None:
                 fallback_pattern = re.compile(
                     r"concluir\s+compra|finalizar\s+compra|emitir\s+bilhete|concluir|finalizar|emitir|pagar",
