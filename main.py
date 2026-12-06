@@ -1570,34 +1570,74 @@ def attempt_ticket_purchase(
             if not fill_required_field(page, email_selectors, passenger_email, "E-mail"):
                 return False, "Não foi possível preencher o e-mail do passageiro.", None
 
-            doc_trigger = page.locator("text=/Selecione o documento/i").first
-            if doc_trigger.count() > 0 and locator_visible(doc_trigger, 1500):
-                try:
-                    doc_trigger.click(timeout=4000)
-                    page.wait_for_timeout(600)
-                    doc_option = None
-                    for opt_regex in (
-                        re.compile(r"^\s*Cart[aã]o\s+de\s+Cidad[aã]o\s*$", re.IGNORECASE),
-                        re.compile(r"^\s*(?:Passaporte|T[ií]tulo\s+de\s+Resid[eê]ncia|Outro)\s*$", re.IGNORECASE),
-                    ):
-                        cands = page.locator(
-                            "[role='option']:visible, li:visible, button:visible, div:visible, span:visible"
-                        ).filter(has_text=opt_regex)
-                        for d_idx in range(cands.count()):
-                            cand = cands.nth(d_idx)
-                            txt = " ".join((cand.inner_text() or "").split())
-                            if txt and len(txt) <= 45 and opt_regex.match(txt) and locator_visible(cand, 600):
-                                doc_option = cand
-                                break
-                        if doc_option is not None:
+            doc_selected = False
+            try:
+                # 1. Tentar <select> nativo se existir
+                selects = page.locator("select:visible")
+                for s_idx in range(selects.count()):
+                    sel = selects.nth(s_idx)
+                    opts = sel.locator("option").all_text_contents()
+                    for opt in opts:
+                        clean_opt = " ".join(opt.split())
+                        if re.search(
+                            r"cart[aã]o\s+de\s+cidad[aã]o|passaporte|t[ií]tulo\s+de\s+resid[eê]ncia",
+                            clean_opt,
+                            re.IGNORECASE,
+                        ):
+                            sel.select_option(label=opt)
+                            page.wait_for_timeout(500)
+                            print(f"[DOC] Tipo de documento selecionado no <select>: {clean_opt}")
+                            doc_selected = True
                             break
-                    if doc_option is not None:
-                        doc_label = " ".join((doc_option.inner_text() or "").split())
-                        doc_option.click(timeout=4000)
-                        page.wait_for_timeout(500)
-                        print(f"[DOC] Tipo de documento selecionado: {doc_label}")
-                except Exception as exc:
-                    print(f"[AVISO DOC] Não foi possível selecionar o tipo de documento: {exc}")
+                    if doc_selected:
+                        break
+
+                # 2. Tentar dropdown / combobox / trigger visível
+                if not doc_selected:
+                    doc_triggers = [
+                        page.locator(
+                            "[role='combobox']:visible, button:visible, [class*='select']:visible, [class*='dropdown']:visible"
+                        ).filter(
+                            has_text=re.compile(
+                                r"selecione\s+o\s+documento|documento\s+de\s+identifica[çc][aã]o",
+                                re.IGNORECASE,
+                            )
+                        ),
+                        page.get_by_text(re.compile(r"selecione\s+o\s+documento", re.IGNORECASE)),
+                    ]
+                    for trig_group in doc_triggers:
+                        for t_idx in range(min(trig_group.count(), 4)):
+                            trig = trig_group.nth(t_idx)
+                            if not locator_visible(trig, 800):
+                                continue
+                            trig.scroll_into_view_if_needed(timeout=3000)
+                            trig.click(timeout=4000, force=True)
+                            page.wait_for_timeout(600)
+
+                            for opt_regex in (
+                                re.compile(r"cart[aã]o\s+de\s+cidad[aã]o", re.IGNORECASE),
+                                re.compile(r"passaporte|t[ií]tulo\s+de\s+resid[eê]ncia|outro", re.IGNORECASE),
+                            ):
+                                cands = page.locator(
+                                    "[role='option']:visible, li:visible, button:visible, div:visible, span:visible"
+                                ).filter(has_text=opt_regex)
+                                for d_idx in range(min(cands.count(), 80)):
+                                    cand = cands.nth(d_idx)
+                                    txt = " ".join((cand.inner_text() or "").split())
+                                    if txt and len(txt) <= 45 and locator_visible(cand, 500):
+                                        cand.click(timeout=4000, force=True)
+                                        page.wait_for_timeout(500)
+                                        print(f"[DOC] Tipo de documento selecionado: {txt}")
+                                        doc_selected = True
+                                        break
+                                if doc_selected:
+                                    break
+                            if doc_selected:
+                                break
+                        if doc_selected:
+                            break
+            except Exception as exc:
+                print(f"[AVISO DOC] Não foi possível selecionar o tipo de documento: {exc}")
 
             id_filled = False
             try:
@@ -1714,9 +1754,6 @@ def attempt_ticket_purchase(
 
             nif_input = None
 
-            # 1. Como todos os campos obrigatórios anteriores já foram preenchidos,
-            # o campo NIF * (que se torna required após escolher Portugal) é o
-            # único input:visible[required] ainda vazio.
             req_inputs = page.locator("input:visible[required]")
             for idx in range(req_inputs.count()):
                 cand = req_inputs.nth(idx)
@@ -1724,7 +1761,6 @@ def attempt_ticket_purchase(
                     nif_input = cand
                     break
 
-            # 2. Fallback por atributos diretos
             if nif_input is None:
                 nif_selectors = [
                     "input[name*='nif' i]",
@@ -1737,7 +1773,6 @@ def attempt_ticket_purchase(
                 if cand_nif is not None and locator_visible(cand_nif, 1000):
                     nif_input = cand_nif
 
-            # 3. Fallback: último input visível de texto/número ainda vazio
             if nif_input is None:
                 vis_all = page.locator("input:visible")
                 for idx in range(vis_all.count()):
@@ -1843,7 +1878,6 @@ def attempt_ticket_purchase(
                     "(verificar validação do passe/campos no ecrã).",
                     None,
                 )
-
             # -----------------------------------------------------------------
             # E. Carruagem/lugar e resumo
             # -----------------------------------------------------------------
