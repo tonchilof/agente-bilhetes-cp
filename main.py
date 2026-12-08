@@ -1098,7 +1098,36 @@ def set_checkbox_for_statement(page, pattern: re.Pattern[str], description: str)
     print(f"[DECLARAÇÃO] Não foi possível confirmar: {description}")
     return False
 
+def get_no_seats_message(page) -> str | None:
+    """Devolve mensagem explícita apenas se surgir o aviso de falta de lugares WS:RES:114."""
+    no_seats_text_re = re.compile(r"N[aã]o\s+h[aá]\s+lugares\s+dispon[ií]veis\s+para\s+a\s+classe\s+selecionada", re.IGNORECASE)
+    ws_code_re = re.compile(r"\bWS:RES:114\b", re.IGNORECASE)
 
+    sources: list[str] = []
+    try:
+        body_txt = " ".join((page.locator("body").inner_text(timeout=2000) or "").split())
+        if body_txt:
+            sources.append(body_txt)
+    except Exception:
+        pass
+
+    try:
+        popups = page.locator("[role='dialog']:visible, [aria-modal='true']:visible, [role='alert']:visible, .modal:visible")
+        for idx in range(min(popups.count(), 6)):
+            p_txt = " ".join((popups.nth(idx).inner_text(timeout=1000) or "").split())
+            if p_txt:
+                sources.append(p_txt)
+    except Exception:
+        pass
+
+    for src in sources:
+        has_msg = bool(no_seats_text_re.search(src))
+        has_code = bool(ws_code_re.search(src))
+        if has_msg or has_code:
+            return "Não há lugares disponíveis para a classe selecionada (WS:RES:114)."
+
+    return None
+    
 def continue_as_guest_if_prompted(page) -> tuple[bool, str]:
     """Aguarda o fim do ecrã de carregamento da CP e seleciona 'Continuar como convidado'."""
     guest_pattern = re.compile(
@@ -1119,12 +1148,16 @@ def continue_as_guest_if_prompted(page) -> tuple[bool, str]:
     deadline = time.monotonic() + 22
     last_body = ""
 
-    while time.monotonic() < deadline:
+while time.monotonic() < deadline:
         try:
             last_body = " ".join(page.locator("body").inner_text(timeout=3000).split())
         except Exception:
             page.wait_for_timeout(500)
             continue
+
+        no_seats_msg = get_no_seats_message(page)
+        if no_seats_msg:
+            return False, no_seats_msg
 
         # 1. Se o portal saltou a autenticação e já abriu o formulário do passageiro
         name_field = first_existing(page, name_selectors)
@@ -1259,6 +1292,10 @@ def prepare_intermediate_purchase_step(page) -> tuple[bool, str]:
     print("[COMPRA] A avançar para a etapa seguinte.")
     advance_button.click(timeout=10000)
 
+    no_seats_msg = get_no_seats_message(page)
+    if no_seats_msg:
+        return False, no_seats_msg
+        
     try:
         page.wait_for_load_state("domcontentloaded", timeout=12000)
     except PlaywrightTimeoutError:
