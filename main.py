@@ -1224,12 +1224,12 @@ while time.monotonic() < deadline:
                 f"URL: {page.url}"
             )
 
-    if auth_pattern.search(last_body):
-        return False, (
-            "A CP apresentou a página de autenticação, mas o controlo "
-            "'Continuar como convidado' não ficou visível após 22s. "
-            f"URL: {page.url}. Ecrã: {last_body[-900:]}"
-        )
+        if auth_pattern.search(last_body):
+            return False, (
+                "A CP apresentou a página de autenticação, mas o controlo "
+                "'Continuar como convidado' não ficou visível após 22s. "
+                f"URL: {page.url}. Ecrã: {last_body[-900:]}"
+            )
 
     return True, "Não foi detetado ecrã de autenticação após espera."
 
