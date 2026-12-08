@@ -1213,12 +1213,16 @@ while time.monotonic() < deadline:
 
         page.wait_for_timeout(600)
 
-    # Se esgotou o tempo de espera, devolve diagnóstico claro do estado final
-    if loading_pattern.search(last_body):
-        return False, (
-            "A página da CP permaneceu presa em 'Por favor aguarde um momento...' após 22s. "
-            f"URL: {page.url}"
-        )
+        # Se esgotou o tempo de espera, devolve diagnóstico claro do estado final
+        no_seats_msg = get_no_seats_message(page)
+        if no_seats_msg:
+            return False, no_seats_msg
+        
+        if loading_pattern.search(last_body):
+            return False, (
+                "A página da CP permaneceu presa em 'Por favor aguarde um momento...' após 22s. "
+                f"URL: {page.url}"
+            )
 
     if auth_pattern.search(last_body):
         return False, (
