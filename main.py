@@ -1065,12 +1065,18 @@ def set_checkbox_for_statement(page, pattern: re.Pattern[str], description: str)
 
 
 def get_no_seats_message(page) -> str | None:
-    """Devolve mensagem explícita apenas se surgir o aviso de falta de lugares WS:RES:114."""
-    no_seats_text_re = re.compile(
+    """Devolve mensagem explícita apenas se surgir o aviso de falta de lugares."""
+    msg_114_re = re.compile(
         r"N[aã]o\s+h[aá]\s+lugares\s+dispon[ií]veis\s+para\s+a\s+classe\s+selecionada",
         re.IGNORECASE,
     )
-    ws_code_re = re.compile(r"\bWS:RES:114\b", re.IGNORECASE)
+    code_114_re = re.compile(r"\bWS:RES:114\b", re.IGNORECASE)
+
+    msg_9xx_re = re.compile(
+        r"N[aã]o\s+h[aá]\s+lugares\s+dispon[ií]veis\s+para\s+a\s+totalidade\s+do\s+pedido",
+        re.IGNORECASE,
+    )
+    code_9xx_re = re.compile(r"WS:RES:9(?:XX|\d{2})\|116", re.IGNORECASE)
 
     sources: list[str] = []
     try:
@@ -1092,9 +1098,13 @@ def get_no_seats_message(page) -> str | None:
         pass
 
     for src in sources:
-        has_msg = bool(no_seats_text_re.search(src))
-        has_code = bool(ws_code_re.search(src))
-        if has_msg or has_code:
+        if msg_9xx_re.search(src) or code_9xx_re.search(src):
+            return (
+                "Atenção\n"
+                "Não há lugares disponíveis para a totalidade do pedido\n"
+                "WS:RES:9XX|116"
+            )
+        if msg_114_re.search(src) or code_114_re.search(src):
             return "Não há lugares disponíveis para a classe selecionada (WS:RES:114)."
 
     return None
