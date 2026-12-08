@@ -166,8 +166,6 @@ def first_existing(page, selectors: list[str]) -> Locator | None:
 
 
 def handle_cookies(page) -> None:
-    # Preferir rejeitar cookies opcionais. Se a opção não existir, aceitar para
-    # retirar o painel que impede a interação com o formulário.
     selectors = [
         "#onetrust-reject-all-handler",
         "button:has-text('Rejeitar todos')",
@@ -188,11 +186,7 @@ def handle_cookies(page) -> None:
 
 
 def dismiss_blocking_modal(page) -> bool:
-    """Fecha apenas diálogos informativos com um controlo de fecho explícito.
-
-    Não clica em botões genéricos como Comprar, Continuar ou Confirmar, porque
-    esses controlos podem avançar ou concluir uma operação.
-    """
+    """Fecha apenas diálogos informativos com um controlo de fecho explícito."""
     modal_selectors = [
         "[role='dialog']:visible",
         "[aria-modal='true']:visible",
@@ -237,7 +231,10 @@ def dismiss_blocking_modal(page) -> bool:
                     continue
 
             if close_button is None:
-                modal_text = " ".join(modal.inner_text().split())[:250]
+                try:
+                    modal_text = " ".join((modal.inner_text(timeout=1500) or "").split())[:250]
+                except Exception:
+                    modal_text = ""
                 print(
                     "[MODAL] Existe um diálogo visível sem botão de fecho seguro. "
                     f"Não vou avançar. Conteúdo: {modal_text}"
@@ -252,7 +249,6 @@ def dismiss_blocking_modal(page) -> bool:
                 print(f"[MODAL] Não foi possível fechar o diálogo: {exc}")
                 return False
 
-    # Verificação adicional: não deixar um diálogo modal aberto por cima da página.
     for selector in modal_selectors:
         try:
             candidates = page.locator(selector)
@@ -272,6 +268,7 @@ def _normalize_text(value: str) -> str:
     without_accents = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
     return re.sub(r"\s+", " ", without_accents).strip().lower()
 
+
 def _normalize_station_name(value: str) -> str:
     """Normaliza acentos, espaços e variantes de hífen."""
     text = _normalize_text(value)
@@ -279,12 +276,9 @@ def _normalize_station_name(value: str) -> str:
     text = re.sub(r"\s*-\s*", "-", text)
     return text
 
-def fill_station_input(page, input_locator: Locator, station_name: str) -> bool:
-    """
-    Seleciona exclusivamente a estação cujo nome corresponde
-    exatamente ao solicitado. Nunca aceita correspondências parciais.
-    """
 
+def fill_station_input(page, input_locator: Locator, station_name: str) -> bool:
+    """Seleciona exclusivamente a estação cujo nome corresponde exatamente ao solicitado."""
     if input_locator.count() == 0:
         print(f"[FORM] Campo da estação não encontrado: {station_name}")
         return False
@@ -312,10 +306,9 @@ def fill_station_input(page, input_locator: Locator, station_name: str) -> bool:
 
             page.wait_for_timeout(300)
 
-            # Nunca abreviar o nome da estação nas tentativas seguintes.
             input_locator.press_sequentially(
                 station_name,
-                delay=100
+                delay=100,
             )
 
             page.wait_for_timeout(2200)
@@ -349,7 +342,6 @@ def fill_station_input(page, input_locator: Locator, station_name: str) -> bool:
                         candidate_text
                     )
 
-                    # Correspondência integral obrigatória.
                     if candidate_norm == target_norm:
                         exact_match = candidate
                         break
@@ -378,7 +370,6 @@ def fill_station_input(page, input_locator: Locator, station_name: str) -> bool:
             exact_match.click(timeout=5000)
             page.wait_for_timeout(600)
 
-            # Verificar o valor efetivamente colocado no campo.
             try:
                 selected_value = input_locator.input_value(
                     timeout=3000
@@ -610,8 +601,6 @@ def select_coach_and_seat(page) -> str:
                 continue
 
         if selected_coach is None and coach_locator.count() > 0:
-            # Não assumir que o último elemento é uma carruagem válida se for
-            # apenas uma opção de um <select> ou um elemento oculto.
             for index in range(coach_locator.count() - 1, -1, -1):
                 candidate = coach_locator.nth(index)
                 try:
@@ -650,7 +639,6 @@ def select_coach_and_seat(page) -> str:
 def parse_euro_amount(raw_amount: str) -> float | None:
     value = raw_amount.strip().replace("\u00a0", "").replace(" ", "")
     if "," in value and "." in value:
-        # Em Portugal, o ponto costuma separar milhares e a vírgula os cêntimos.
         value = value.replace(".", "").replace(",", ".")
     elif "," in value:
         value = value.replace(",", ".")
@@ -679,7 +667,6 @@ def verify_zero_euro_total(page) -> bool:
 
     matches = list(label_pattern.finditer(normalized))
     if not matches:
-        # Fallback: procura padrões explícitos de zero euros junto a resumo/tarifa/passe
         zero_context_pattern = re.compile(
             r"(?:total|pagar|tarifa|desconto|passe\s+ferrovi[aá]rio\s+verde).{0,60}?(?:0[,.]00\s*€|€\s*0[,.]00)",
             re.IGNORECASE,
@@ -895,104 +882,10 @@ def select_nif_country_portugal(page) -> bool:
     return False
 
 
-def find_additional_info_input(page) -> Locator | None:
-    """Localiza o <input> associado a 'Informação adicional' por vários caminhos."""
-    label_pattern = re.compile(r"informa[çc][aã]o\s+adicional", re.IGNORECASE)
-
-    # 1. Atributos diretos ou via <label for="..."> / aria-labelledby
-    direct_selectors = [
-        "input[aria-label*='adicional' i]",
-        "input[placeholder*='adicional' i]",
-        "input[name*='adicional' i]",
-        "input[id*='adicional' i]",
-    ]
-    direct = first_existing(page, direct_selectors)
-    if direct is not None and locator_visible(direct, 1000):
-        return direct
-
-    label_el = page.locator("label, span, div, p").filter(has_text=label_pattern)
-    for idx in range(min(label_el.count(), 10)):
-        lbl = label_el.nth(idx)
-        try:
-            if not locator_visible(lbl, 500):
-                continue
-            for_attr = (lbl.get_attribute("for") or "").strip()
-            if for_attr:
-                by_id = page.locator(f"[id='{for_attr}']").first
-                if by_id.count() > 0 and locator_visible(by_id, 600):
-                    return by_id
-
-            lbl_id = (lbl.get_attribute("id") or "").strip()
-            if lbl_id:
-                by_labelledby = page.locator(f"[aria-labelledby~='{lbl_id}']").first
-                if by_labelledby.count() > 0 and locator_visible(by_labelledby, 600):
-                    return by_labelledby
-
-            # 2. Subir até 5 ancestrais e procurar input visível no contentor
-            container = lbl
-            for _ in range(5):
-                container = container.locator("..")
-                if container.count() == 0:
-                    break
-                inp = container.locator(
-                    "input:visible:not([type='hidden']):not([type='checkbox']):not([type='radio'])"
-                ).first
-                if inp.count() > 0 and locator_visible(inp, 500):
-                    return inp
-        except Exception:
-            continue
-
-    # 3. Proximidade geométrica ao texto 'Informação adicional'
-    text_node = page.get_by_text(label_pattern).first
-    try:
-        if text_node.count() > 0 and locator_visible(text_node, 800):
-            t_box = text_node.bounding_box()
-            if t_box:
-                t_cx = t_box["x"] + t_box["width"] / 2
-                t_cy = t_box["y"] + t_box["height"] / 2
-                inputs = page.locator(
-                    "input:visible:not([type='hidden']):not([type='checkbox']):not([type='radio'])"
-                )
-                best_inp = None
-                best_dist = float("inf")
-                for i in range(inputs.count()):
-                    cand = inputs.nth(i)
-                    box = cand.bounding_box()
-                    if not box:
-                        continue
-                    c_cx = box["x"] + box["width"] / 2
-                    c_cy = box["y"] + box["height"] / 2
-                    # Aceita campos à direita na mesma linha ou logo abaixo
-                    same_row_right = abs(c_cy - t_cy) < 60 and c_cx >= t_box["x"]
-                    below_near = 0 <= (c_cy - t_cy) < 140 and abs(c_cx - t_cx) < 350
-                    if same_row_right or below_near:
-                        dist = ((c_cx - t_cx) ** 2 + (c_cy - t_cy) ** 2) ** 0.5
-                        if dist < best_dist:
-                            best_dist = dist
-                            best_inp = cand
-                if best_inp is not None:
-                    return best_inp
-    except Exception:
-        pass
-
-    return None
-
-
-def find_name_input(page) -> Locator | None:
-    """Localiza o <input> associado a 'Nome e apelido' por atributos, rótulo ou proximidade."""
-    name_selectors = [
-        "input[name*='nome' i]",
-        "input[id*='nome' i]",
-        "input[aria-label*='nome' i]",
-        "input[placeholder*='Nome' i]",
-    ]
-    direct = first_existing(page, name_selectors)
-    if direct is not None and locator_visible(direct, 1000):
-        return direct
-
-    label_pattern = re.compile(r"nome\s+e\s+apelido|^\s*nome\s*\*?\s*$", re.IGNORECASE)
+def find_input_near_label(page, label_pattern: re.Pattern[str]) -> Locator | None:
+    """Localiza um <input> visível associado a um rótulo por atributos, contentor ou proximidade."""
     label_els = page.locator("label, span, div, p").filter(has_text=label_pattern)
-    for idx in range(min(label_els.count(), 10)):
+    for idx in range(min(label_els.count(), 12)):
         lbl = label_els.nth(idx)
         try:
             if not locator_visible(lbl, 500):
@@ -1022,7 +915,7 @@ def find_name_input(page) -> Locator | None:
         except Exception:
             continue
 
-    text_node = page.get_by_text(re.compile(r"nome\s+e\s+apelido", re.IGNORECASE)).first
+    text_node = page.get_by_text(label_pattern).first
     try:
         if text_node.count() > 0 and locator_visible(text_node, 800):
             t_box = text_node.bounding_box()
@@ -1041,7 +934,6 @@ def find_name_input(page) -> Locator | None:
                         continue
                     c_cx = box["x"] + box["width"] / 2
                     c_cy = box["y"] + box["height"] / 2
-                    # Aceita campos à direita na mesma linha ou logo abaixo
                     same_row_right = abs(c_cy - t_cy) < 60 and c_cx >= t_box["x"]
                     below_near = 0 <= (c_cy - t_cy) < 140 and abs(c_cx - t_cx) < 350
                     if same_row_right or below_near:
@@ -1055,6 +947,79 @@ def find_name_input(page) -> Locator | None:
         pass
 
     return None
+
+
+def find_doc_number_input(page) -> Locator | None:
+    """Localiza especificamente o campo do número do documento de identificação."""
+    direct = first_existing(
+        page,
+        [
+            "input[name*='documento' i]",
+            "input[id*='documento' i]",
+            "input[aria-label*='documento de identificação' i]",
+            "input[aria-label*='documento de identificacao' i]",
+            "input[placeholder*='documento' i]",
+        ],
+    )
+    if direct is not None and locator_visible(direct, 1000):
+        return direct
+
+    return find_input_near_label(
+        page,
+        re.compile(r"n[uú]mero\s+do\s+documento\s+de\s+identifica[çc][aã]o|documento\s+de\s+identifica[çc][aã]o", re.IGNORECASE),
+    )
+
+
+def find_nif_input(page) -> Locator | None:
+    """Localiza especificamente o campo do número de identificação fiscal (NIF)."""
+    direct = first_existing(
+        page,
+        [
+            "input[name*='nif' i]",
+            "input[id*='nif' i]",
+            "input[aria-label*='identificação fiscal' i]",
+            "input[aria-label*='identificacao fiscal' i]",
+            "input[placeholder*='fiscal' i]",
+            "input[placeholder*='nif' i]",
+        ],
+    )
+    if direct is not None and locator_visible(direct, 1000):
+        return direct
+
+    return find_input_near_label(
+        page,
+        re.compile(r"n[uú]mero\s+de\s+identifica[çc][aã]o\s+fiscal|\bnif\b", re.IGNORECASE),
+    )
+
+
+def find_additional_info_input(page) -> Locator | None:
+    """Localiza o <input> associado a 'Informação adicional' por vários caminhos."""
+    direct_selectors = [
+        "input[aria-label*='adicional' i]",
+        "input[placeholder*='adicional' i]",
+        "input[name*='adicional' i]",
+        "input[id*='adicional' i]",
+    ]
+    direct = first_existing(page, direct_selectors)
+    if direct is not None and locator_visible(direct, 1000):
+        return direct
+
+    return find_input_near_label(page, re.compile(r"informa[çc][aã]o\s+adicional", re.IGNORECASE))
+
+
+def find_name_input(page) -> Locator | None:
+    """Localiza o <input> associado a 'Nome e apelido' por atributos, rótulo ou proximidade."""
+    name_selectors = [
+        "input[name*='nome' i]",
+        "input[id*='nome' i]",
+        "input[aria-label*='nome' i]",
+        "input[placeholder*='Nome' i]",
+    ]
+    direct = first_existing(page, name_selectors)
+    if direct is not None and locator_visible(direct, 1000):
+        return direct
+
+    return find_input_near_label(page, re.compile(r"nome\s+e\s+apelido|^\s*nome\s*\*?\s*$", re.IGNORECASE))
 
 
 def set_checkbox_for_statement(page, pattern: re.Pattern[str], description: str) -> bool:
@@ -1098,9 +1063,13 @@ def set_checkbox_for_statement(page, pattern: re.Pattern[str], description: str)
     print(f"[DECLARAÇÃO] Não foi possível confirmar: {description}")
     return False
 
+
 def get_no_seats_message(page) -> str | None:
     """Devolve mensagem explícita apenas se surgir o aviso de falta de lugares WS:RES:114."""
-    no_seats_text_re = re.compile(r"N[aã]o\s+h[aá]\s+lugares\s+dispon[ií]veis\s+para\s+a\s+classe\s+selecionada", re.IGNORECASE)
+    no_seats_text_re = re.compile(
+        r"N[aã]o\s+h[aá]\s+lugares\s+dispon[ií]veis\s+para\s+a\s+classe\s+selecionada",
+        re.IGNORECASE,
+    )
     ws_code_re = re.compile(r"\bWS:RES:114\b", re.IGNORECASE)
 
     sources: list[str] = []
@@ -1112,7 +1081,9 @@ def get_no_seats_message(page) -> str | None:
         pass
 
     try:
-        popups = page.locator("[role='dialog']:visible, [aria-modal='true']:visible, [role='alert']:visible, .modal:visible")
+        popups = page.locator(
+            "[role='dialog']:visible, [aria-modal='true']:visible, [role='alert']:visible, .modal:visible"
+        )
         for idx in range(min(popups.count(), 6)):
             p_txt = " ".join((popups.nth(idx).inner_text(timeout=1000) or "").split())
             if p_txt:
@@ -1127,7 +1098,8 @@ def get_no_seats_message(page) -> str | None:
             return "Não há lugares disponíveis para a classe selecionada (WS:RES:114)."
 
     return None
-    
+
+
 def continue_as_guest_if_prompted(page) -> tuple[bool, str]:
     """Aguarda o fim do ecrã de carregamento da CP e seleciona 'Continuar como convidado'."""
     guest_pattern = re.compile(
@@ -1148,7 +1120,7 @@ def continue_as_guest_if_prompted(page) -> tuple[bool, str]:
     deadline = time.monotonic() + 22
     last_body = ""
 
-while time.monotonic() < deadline:
+    while time.monotonic() < deadline:
         try:
             last_body = " ".join(page.locator("body").inner_text(timeout=3000).split())
         except Exception:
@@ -1159,17 +1131,14 @@ while time.monotonic() < deadline:
         if no_seats_msg:
             return False, no_seats_msg
 
-        # 1. Se o portal saltou a autenticação e já abriu o formulário do passageiro
         name_field = first_existing(page, name_selectors)
         if name_field is not None and locator_visible(name_field, 400):
             return True, "Formulário do passageiro já apresentado sem passo de autenticação."
 
-        # 2. Se ainda está na transição "Por favor aguarde um momento...", continua a aguardar
         if loading_pattern.search(last_body) and not guest_pattern.search(last_body):
             page.wait_for_timeout(600)
             continue
 
-        # 3. Procura o controlo de convidado (atravessa Shadow DOM via CSS/get_by_text)
         guest_button = None
         for selector in (
             "button:visible",
@@ -1206,6 +1175,9 @@ while time.monotonic() < deadline:
                 except PlaywrightTimeoutError:
                     pass
                 page.wait_for_timeout(1200)
+                no_seats_after = get_no_seats_message(page)
+                if no_seats_after:
+                    return False, no_seats_after
                 print(f"[CONVIDADO] Continuação como convidado iniciada. URL: {page.url}")
                 return True, "Continuação como convidado iniciada."
             except Exception as exc:
@@ -1213,23 +1185,22 @@ while time.monotonic() < deadline:
 
         page.wait_for_timeout(600)
 
-        # Se esgotou o tempo de espera, devolve diagnóstico claro do estado final
-        no_seats_msg = get_no_seats_message(page)
-        if no_seats_msg:
-            return False, no_seats_msg
-        
-        if loading_pattern.search(last_body):
-            return False, (
-                "A página da CP permaneceu presa em 'Por favor aguarde um momento...' após 22s. "
-                f"URL: {page.url}"
-            )
+    no_seats_msg = get_no_seats_message(page)
+    if no_seats_msg:
+        return False, no_seats_msg
 
-        if auth_pattern.search(last_body):
-            return False, (
-                "A CP apresentou a página de autenticação, mas o controlo "
-                "'Continuar como convidado' não ficou visível após 22s. "
-                f"URL: {page.url}. Ecrã: {last_body[-900:]}"
-            )
+    if loading_pattern.search(last_body):
+        return False, (
+            "A página da CP permaneceu presa em 'Por favor aguarde um momento...' após 22s. "
+            f"URL: {page.url}"
+        )
+
+    if auth_pattern.search(last_body):
+        return False, (
+            "A CP apresentou a página de autenticação, mas o controlo "
+            "'Continuar como convidado' não ficou visível após 22s. "
+            f"URL: {page.url}. Ecrã: {last_body[-900:]}"
+        )
 
     return True, "Não foi detetado ecrã de autenticação após espera."
 
@@ -1244,7 +1215,6 @@ def prepare_intermediate_purchase_step(page) -> tuple[bool, str]:
     if advance_button.count() == 0 or not locator_visible(advance_button, 1500):
         advance_button = page.get_by_role("link", name=advance_pattern).last
 
-    # Esta etapa só é necessária quando o portal apresenta o ecrã de resumo.
     if advance_button.count() == 0 or not locator_visible(advance_button, 1500):
         if re.search(r"input.*nome|Nome do passageiro", normalized, re.IGNORECASE):
             return True, "Formulário do passageiro já disponível."
@@ -1268,7 +1238,6 @@ def prepare_intermediate_purchase_step(page) -> tuple[bool, str]:
             return False, "Não foi possível confirmar os Termos e a Política de Privacidade."
 
     if re.search(age_pattern, normalized):
-        # A automação não deve declarar uma idade que não tenha sido configurada.
         if get_config_value("PASSENGER_OVER_16").strip().lower() != "true":
             return False, (
                 "A página exige a declaração 'Tenho mais de 16 anos'. "
@@ -1296,15 +1265,15 @@ def prepare_intermediate_purchase_step(page) -> tuple[bool, str]:
     print("[COMPRA] A avançar para a etapa seguinte.")
     advance_button.click(timeout=10000)
 
-    no_seats_msg = get_no_seats_message(page)
-    if no_seats_msg:
-        return False, no_seats_msg
-        
     try:
         page.wait_for_load_state("domcontentloaded", timeout=12000)
     except PlaywrightTimeoutError:
         pass
-    page.wait_for_timeout(1000)
+    page.wait_for_timeout(1200)
+
+    no_seats_msg = get_no_seats_message(page)
+    if no_seats_msg:
+        return False, no_seats_msg
 
     guest_ok, guest_details = continue_as_guest_if_prompted(page)
     if not guest_ok:
@@ -1317,6 +1286,10 @@ def prepare_intermediate_purchase_step(page) -> tuple[bool, str]:
     ]
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
+        no_seats_msg = get_no_seats_message(page)
+        if no_seats_msg:
+            return False, no_seats_msg
+
         name_field = first_existing(page, name_selectors)
         if name_field is not None and locator_visible(name_field, 500):
             print("[PASSAGEIROS] Formulário do passageiro apresentado.")
@@ -1326,6 +1299,10 @@ def prepare_intermediate_purchase_step(page) -> tuple[bool, str]:
         if "Não foi possível iniciar o processo de compra" in current_text:
             return False, "A CP informou que não foi possível iniciar o processo de compra."
         page.wait_for_timeout(500)
+
+    no_seats_msg = get_no_seats_message(page)
+    if no_seats_msg:
+        return False, no_seats_msg
 
     current_text = " ".join(page.locator("body").inner_text(timeout=5000).split())
     return False, (
@@ -1624,6 +1601,10 @@ def attempt_ticket_purchase(
                 pass
             page.wait_for_timeout(1800)
 
+            no_seats_msg = get_no_seats_message(page)
+            if no_seats_msg:
+                return False, no_seats_msg, None
+
             body_text = page.locator("body").inner_text(timeout=7000)
             if "Não foi possível iniciar o processo de compra" in body_text:
                 return False, "A CP indicou que não foi possível iniciar o processo de compra.", None
@@ -1648,6 +1629,9 @@ def attempt_ticket_purchase(
 
             name_locator = first_existing(page, name_selectors)
             if name_locator is None or not locator_visible(name_locator, 15000):
+                no_seats_msg = get_no_seats_message(page)
+                if no_seats_msg:
+                    return False, no_seats_msg, None
                 latest_body = " ".join(page.locator("body").inner_text(timeout=5000).split())
                 return (
                     False,
@@ -1693,7 +1677,6 @@ def attempt_ticket_purchase(
 
             doc_selected = False
             try:
-                # 1. Tentar <select> nativo se existir
                 selects = page.locator("select:visible")
                 for s_idx in range(selects.count()):
                     sel = selects.nth(s_idx)
@@ -1713,7 +1696,6 @@ def attempt_ticket_purchase(
                     if doc_selected:
                         break
 
-                # 2. Tentar dropdown / combobox / trigger visível
                 if not doc_selected:
                     doc_triggers = [
                         page.locator(
@@ -1762,17 +1744,31 @@ def attempt_ticket_purchase(
 
             id_filled = False
             try:
-                visible_inputs = page.locator("input:visible")
-                for idx in range(visible_inputs.count()):
-                    inp = visible_inputs.nth(idx)
-                    inp_type = (inp.get_attribute("type") or "").lower()
-                    if inp_type in ("text", "tel", "number", ""):
-                        curr_val = (inp.input_value() or "").strip()
-                        if not curr_val:
-                            inp.fill(passenger_id, timeout=5000)
-                            id_filled = True
-                            print(f"[DOC] Número de identificação preenchido no campo visível #{idx}.")
-                            break
+                doc_input = find_doc_number_input(page)
+                if doc_input is not None:
+                    doc_input.scroll_into_view_if_needed(timeout=3000)
+                    doc_input.click(timeout=4000)
+                    doc_input.fill(passenger_id, timeout=5000)
+                    doc_input.dispatch_event("input")
+                    doc_input.dispatch_event("change")
+                    doc_input.press("Tab")
+                    page.wait_for_timeout(250)
+                    if (doc_input.input_value() or "").strip():
+                        id_filled = True
+                        print("[DOC] Número de identificação preenchido no campo dedicado.")
+
+                if not id_filled:
+                    visible_inputs = page.locator("input:visible")
+                    for idx in range(visible_inputs.count()):
+                        inp = visible_inputs.nth(idx)
+                        inp_type = (inp.get_attribute("type") or "").lower()
+                        if inp_type in ("text", "tel", "number", ""):
+                            curr_val = (inp.input_value() or "").strip()
+                            if not curr_val:
+                                inp.fill(passenger_id, timeout=5000)
+                                id_filled = True
+                                print(f"[DOC] Número de identificação preenchido no campo visível #{idx}.")
+                                break
             except Exception as exc:
                 print(f"[AVISO DOC] Falha ao preencher número de identificação: {exc}")
 
@@ -1833,17 +1829,7 @@ def attempt_ticket_purchase(
                 return False, "Não foi possível selecionar Passe Ferroviário Verde.", None
 
             page.wait_for_timeout(500)
-            extra_info = None
-
-            req_inputs = page.locator("input:visible[required]")
-            for idx in range(req_inputs.count()):
-                cand = req_inputs.nth(idx)
-                if not (cand.input_value() or "").strip():
-                    extra_info = cand
-                    break
-
-            if extra_info is None:
-                extra_info = find_additional_info_input(page)
+            extra_info = find_additional_info_input(page)
 
             if extra_info is not None:
                 try:
@@ -1873,34 +1859,7 @@ def attempt_ticket_purchase(
             select_nif_country_portugal(page)
             page.wait_for_timeout(500)
 
-            nif_input = None
-
-            req_inputs = page.locator("input:visible[required]")
-            for idx in range(req_inputs.count()):
-                cand = req_inputs.nth(idx)
-                if not (cand.input_value() or "").strip():
-                    nif_input = cand
-                    break
-
-            if nif_input is None:
-                nif_selectors = [
-                    "input[name*='nif' i]",
-                    "input[id*='nif' i]",
-                    "input[aria-label*='identificação fiscal' i]",
-                    "input[aria-label*='identificacao fiscal' i]",
-                    "input[placeholder*='fiscal' i]",
-                ]
-                cand_nif = first_existing(page, nif_selectors)
-                if cand_nif is not None and locator_visible(cand_nif, 1000):
-                    nif_input = cand_nif
-
-            if nif_input is None:
-                vis_all = page.locator("input:visible")
-                for idx in range(vis_all.count()):
-                    inp = vis_all.nth(idx)
-                    inp_type = (inp.get_attribute("type") or "").lower()
-                    if inp_type in ("text", "tel", "number", "") and not (inp.input_value() or "").strip():
-                        nif_input = inp
+            nif_input = find_nif_input(page)
 
             if nif_input is not None:
                 try:
@@ -1965,6 +1924,10 @@ def attempt_ticket_purchase(
 
                 last_curr_text = curr_text
 
+                no_seats_msg = get_no_seats_message(page)
+                if no_seats_msg:
+                    return False, no_seats_msg, None
+
                 if "Não foi possível iniciar o processo de compra" in curr_text:
                     return False, "A CP rejeitou a validação do passe ou não existem lugares elegíveis.", None
 
@@ -1999,6 +1962,7 @@ def attempt_ticket_purchase(
                     "(verificar validação do passe/campos no ecrã).",
                     None,
                 )
+
             # -----------------------------------------------------------------
             # E. Carruagem/lugar e resumo
             # -----------------------------------------------------------------
@@ -2014,6 +1978,10 @@ def attempt_ticket_purchase(
                     page.wait_for_timeout(1200)
                 except Exception as exc:
                     print(f"[AVISO LUGAR] Não foi possível avançar após a seleção de lugar: {exc}")
+
+            no_seats_msg = get_no_seats_message(page)
+            if no_seats_msg:
+                return False, no_seats_msg, None
 
             # -----------------------------------------------------------------
             # F. Circuit breaker: só prosseguir se o total explícito for 0,00 €
@@ -2037,10 +2005,13 @@ def attempt_ticket_purchase(
                     pass
                 page.wait_for_timeout(1200)
 
+            no_seats_msg = get_no_seats_message(page)
+            if no_seats_msg:
+                return False, no_seats_msg, None
+
             curr_page_text = " ".join((page.locator("body").inner_text(timeout=4000) or "").split())
             final_button = None
             if "Dados para envio de bilhetes" in curr_page_text or "3 Pagamento" in curr_page_text:
-                # 1. Garantir preenchimento de campos obrigatórios visíveis (Email * e NIF *)
                 req_inputs = page.locator("input:visible[required]")
                 for idx in range(req_inputs.count()):
                     cand = req_inputs.nth(idx)
@@ -2062,7 +2033,6 @@ def attempt_ticket_purchase(
                             page.wait_for_timeout(300)
                             print("[PAGAMENTO] Email obrigatório preenchido em 'Dados para envio de bilhetes'.")
                         else:
-                            # Outro campo obrigatório vazio na faturação (ex.: Número de identificação fiscal *)
                             cand.scroll_into_view_if_needed(timeout=3000)
                             cand.click(timeout=4000)
                             cand.fill(passenger_nif, timeout=5000)
@@ -2072,7 +2042,6 @@ def attempt_ticket_purchase(
                             page.wait_for_timeout(300)
                             print("[PAGAMENTO] NIF obrigatório preenchido em 'Dados para faturação'.")
 
-                # 2. Confirmar dados de envio/faturação e aguardar o fim do carregamento
                 confirm_section_btn = find_visible_button(page, ["Confirmar"])
                 explicit_submit_btn = find_visible_button(
                     page,
@@ -2093,7 +2062,6 @@ def attempt_ticket_purchase(
                         confirm_section_btn.click(timeout=8000)
                         page.wait_for_timeout(800)
 
-                        # Aguardar que "Por favor aguarde um momento..." desapareça e apareça o botão final
                         wait_deadline = time.monotonic() + 20
                         while time.monotonic() < wait_deadline:
                             txt_now = " ".join((page.locator("body").inner_text(timeout=3000) or "").split())
@@ -2117,7 +2085,6 @@ def attempt_ticket_purchase(
                     else:
                         print("[AVISO PAGAMENTO] Botão 'Confirmar' de faturação estava desativado.")
 
-            
             if final_button is None:
                 fallback_pattern = re.compile(
                     r"concluir\s+compra|finalizar\s+compra|emitir\s+bilhete|concluir|finalizar|emitir|pagar",
@@ -2148,6 +2115,10 @@ def attempt_ticket_purchase(
             except PlaywrightTimeoutError:
                 pass
             page.wait_for_timeout(1800)
+
+            no_seats_msg = get_no_seats_message(page)
+            if no_seats_msg:
+                return False, no_seats_msg, None
 
             final_body = page.locator("body").inner_text(timeout=8000)
             final_body_normalized = " ".join(final_body.split())
