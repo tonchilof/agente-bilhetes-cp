@@ -1429,7 +1429,6 @@ def attempt_ticket_purchase(
     passenger_name = config["PASSENGER_NAME"]
     passenger_id = config["PASSENGER_ID_NUMBER"]
     passenger_email = config["PASSENGER_EMAIL"]
-    passenger_nif = get_config_value("PASSENGER_NIF")
 
     try:
         date_obj = datetime.strptime(trip_date, "%Y-%m-%d")
@@ -1888,19 +1887,31 @@ def attempt_ticket_purchase(
                     )
                 print("[PASSE] Campo 'Informação adicional' não presente neste ecrã; a prosseguir.")
 
-            # Garantir que o país do NIF permanece vazio (não selecionado) e o NIF não é preenchido
+            # Garantir que o país do NIF permanece vazio (não selecionado) e o NIF nunca é preenchido
             try:
                 country_selects = page.locator("select:visible")
                 for s_idx in range(country_selects.count()):
                     sel = country_selects.nth(s_idx)
-                    sel_label = _normalize_text(sel.inner_text(timeout=400) or "")
-                    if "portugal" in sel_label or "pais" in sel_label:
-                        empty_opts = [
-                            o for o in sel.locator("option").all_text_contents()
-                            if not o.strip() or "selecione" in _normalize_text(o)
-                        ]
-                        if empty_opts:
-                            sel.select_option(label=empty_opts[0])
+                    opts = sel.locator("option").all_text_contents()
+                    opt_norms = [_normalize_text(o) for o in opts]
+                    if any("portugal" in n or "selecione o pais" in n for n in opt_norms):
+                        for o_idx, o_txt in enumerate(opts):
+                            o_norm = _normalize_text(o_txt)
+                            if not o_txt.strip() or "selecione" in o_norm or "pais" in o_norm:
+                                sel.select_option(index=o_idx)
+                                page.wait_for_timeout(300)
+                                break
+            except Exception as exc:
+                print(f"[AVISO PAIS] Não foi possível limpar <select> de país: {exc}")
+
+            # Garantir também que o campo NIF (se visível) permanece vazio
+            try:
+                nif_input = find_nif_input(page)
+                if nif_input is not None and (nif_input.input_value() or "").strip():
+                    nif_input.fill("", timeout=3000)
+                    nif_input.dispatch_event("input")
+                    nif_input.dispatch_event("change")
+                    nif_input.press("Tab")
             except Exception:
                 pass
 
@@ -1910,8 +1921,10 @@ def attempt_ticket_purchase(
                 _fill_and_verify_input(doc_final, passenger_id, "Número do documento de identificação (revalida)")
 
             extra_final = _resolve_extra_input()
-            if extra_final is not None and (extra_final.input_value() or "").strip() != pass_code.strip():
-                _fill_and_verify_input(extra_final, pass_code, "Informação adicional (revalida)")
+            if extra_final is not None:
+                current_extra = (extra_final.input_value() or "").strip()
+                if current_extra != pass_code.strip():
+                    _fill_and_verify_input(extra_final, pass_code, "Informação adicional (revalida final)")
 
             
 
@@ -2072,15 +2085,6 @@ def attempt_ticket_purchase(
                             cand.press("Tab")
                             page.wait_for_timeout(300)
                             print("[PAGAMENTO] Email obrigatório preenchido em 'Dados para envio de bilhetes'.")
-                        elif passenger_nif:
-                            cand.scroll_into_view_if_needed(timeout=3000)
-                            cand.click(timeout=4000)
-                            cand.fill(passenger_nif, timeout=5000)
-                            cand.dispatch_event("input")
-                            cand.dispatch_event("change")
-                            cand.press("Tab")
-                            page.wait_for_timeout(300)
-                            print("[PAGAMENTO] NIF obrigatório preenchido em 'Dados para faturação'.")
 
                 confirm_section_btn = find_visible_button(page, ["Confirmar"])
                 explicit_submit_btn = find_visible_button(
