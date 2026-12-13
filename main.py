@@ -1751,43 +1751,30 @@ def attempt_ticket_purchase(
             except Exception as exc:
                 print(f"[AVISO DOC] Não foi possível selecionar o tipo de documento: {exc}")
 
+            def _fill_and_verify_input(target: Locator, val: str, label: str) -> bool:
+                target.scroll_into_view_if_needed(timeout=3000)
+                target.click(timeout=4000)
+                target.fill("", timeout=3000)
+                target.fill(val, timeout=5000)
+                target.dispatch_event("input")
+                target.dispatch_event("change")
+                target.press("Tab")
+                page.wait_for_timeout(300)
+                got = (target.input_value() or "").strip()
+                if got == val.strip():
+                    print(f"[FORM] '{label}' preenchido e confirmado.")
+                    return True
+                return False
+
             page.wait_for_timeout(400)
             id_filled = False
             for _attempt in range(2):
                 try:
                     doc_input = find_doc_number_input(page)
-                    if doc_input is not None:
-                        doc_input.scroll_into_view_if_needed(timeout=3000)
-                        doc_input.click(timeout=4000)
-                        doc_input.fill(passenger_id, timeout=5000)
-                        doc_input.dispatch_event("input")
-                        doc_input.dispatch_event("change")
-                        doc_input.press("Tab")
-                        page.wait_for_timeout(300)
-                        if (doc_input.input_value() or "").strip() == passenger_id.strip():
-                            id_filled = True
-                            print("[DOC] Número de identificação preenchido e confirmado.")
-                            break
-
-                    if not id_filled:
-                        visible_inputs = page.locator("input:visible")
-                        for idx in range(visible_inputs.count()):
-                            inp = visible_inputs.nth(idx)
-                            inp_type = (inp.get_attribute("type") or "").lower()
-                            if inp_type in ("text", "tel", "number", ""):
-                                curr_val = (inp.input_value() or "").strip()
-                                if not curr_val:
-                                    inp.click(timeout=4000)
-                                    inp.fill(passenger_id, timeout=5000)
-                                    inp.dispatch_event("input")
-                                    inp.dispatch_event("change")
-                                    inp.press("Tab")
-                                    page.wait_for_timeout(300)
-                                    if (inp.input_value() or "").strip() == passenger_id.strip():
-                                        id_filled = True
-                                        print(f"[DOC] Número de identificação preenchido e confirmado no campo visível #{idx}.")
-                                        break
-                    if id_filled:
+                    if doc_input is not None and _fill_and_verify_input(
+                        doc_input, passenger_id, "Número do documento de identificação"
+                    ):
+                        id_filled = True
                         break
                 except Exception as exc:
                     print(f"[AVISO DOC] Falha ao preencher número de identificação: {exc}")
@@ -1848,7 +1835,6 @@ def attempt_ticket_purchase(
             if not discount_selected:
                 return False, "Não foi possível selecionar Passe Ferroviário Verde.", None
 
-            # Aguardar estabilização após selecionar Passe Ferroviário Verde e confirmar 'Informação adicional'
             page.wait_for_timeout(700)
             extra_confirmed = False
             for _attempt in range(3):
@@ -1857,27 +1843,12 @@ def attempt_ticket_purchase(
                     page.wait_for_timeout(400)
                     continue
                 try:
-                    extra_info.scroll_into_view_if_needed(timeout=3000)
-                    extra_info.click(timeout=4000)
-                    extra_info.fill(pass_code, timeout=5000)
-                    extra_info.dispatch_event("input")
-                    extra_info.dispatch_event("change")
-                    extra_info.press("Tab")
-                    page.wait_for_timeout(400)
-
-                    # Re-localizar após o Tab/re-render e confirmar que o valor permaneceu gravado
-                    extra_check = find_additional_info_input(page)
-                    actual_extra = (
-                        (extra_check.input_value() if extra_check is not None else extra_info.input_value()) or ""
-                    ).strip()
-                    if actual_extra == pass_code.strip():
-                        extra_confirmed = True
-                        print("[PASSE] Campo 'Informação adicional' preenchido e confirmado com CP_PASS_CODE.")
-                        break
-                    print(
-                        f"[AVISO PASSE] Tentativa {_attempt + 1}: valor atual em 'Informação adicional' "
-                        f"é '{actual_extra}' (esperado: preenchido)."
-                    )
+                    if _fill_and_verify_input(extra_info, pass_code, "Informação adicional"):
+                        extra_check = find_additional_info_input(page)
+                        if extra_check is None or (extra_check.input_value() or "").strip() == pass_code.strip():
+                            extra_confirmed = True
+                            print("[PASSE] Campo 'Informação adicional' confirmado com CP_PASS_CODE.")
+                            break
                 except Exception as exc:
                     print(f"[AVISO PASSE] Erro na tentativa {_attempt + 1} de preencher 'Informação adicional': {exc}")
 
@@ -1890,6 +1861,31 @@ def attempt_ticket_purchase(
                         None,
                     )
                 print("[PASSE] Campo 'Informação adicional' não presente neste ecrã; a prosseguir.")
+
+            # Garantir que o país do NIF permanece vazio (não selecionado) e o NIF não é preenchido
+            try:
+                country_selects = page.locator("select:visible")
+                for s_idx in range(country_selects.count()):
+                    sel = country_selects.nth(s_idx)
+                    sel_label = _normalize_text(sel.inner_text(timeout=400) or "")
+                    if "portugal" in sel_label or "pais" in sel_label:
+                        empty_opts = [
+                            o for o in sel.locator("option").all_text_contents()
+                            if not o.strip() or "selecione" in _normalize_text(o)
+                        ]
+                        if empty_opts:
+                            sel.select_option(label=empty_opts[0])
+            except Exception:
+                pass
+
+            # Revalidação final antes de testar o botão 'Avançar' (caso algum campo tenha sido limpo)
+            doc_final = find_doc_number_input(page)
+            if doc_final is not None and not (doc_final.input_value() or "").strip():
+                _fill_and_verify_input(doc_final, passenger_id, "Número do documento de identificação (revalida)")
+
+            extra_final = find_additional_info_input(page)
+            if extra_final is not None and not (extra_final.input_value() or "").strip():
+                _fill_and_verify_input(extra_final, pass_code, "Informação adicional (revalida)")
 
             advance_passenger_btn = find_visible_button(page, ["Avançar", "Continuar", "Seguinte"])
             if advance_passenger_btn is None:
@@ -1907,11 +1903,12 @@ def attempt_ticket_purchase(
                         el = vis_inputs.nth(i)
                         el_id = el.get_attribute("id") or el.get_attribute("name") or f"#{i}"
                         el_type = el.get_attribute("type") or "text"
-                        has_val = bool((el.input_value() or "").strip())
+                        raw_val = (el.input_value() or "").strip()
+                        has_val = bool(raw_val)
                         invalid = el.get_attribute("aria-invalid") or ""
                         req = el.get_attribute("required")
                         states.append(
-                            f"{el_id}(type={el_type},filled={has_val},req={req is not None},invalid={invalid})"
+                            f"{el_id}(type={el_type},len={len(raw_val)},filled={has_val},req={req is not None},invalid={invalid})"
                         )
                     print(f"[DEBUG INPUTS PASSAGEIRO] {', '.join(states)}")
                     debug_txt = " ".join((page.locator("body").inner_text(timeout=3000) or "").split())
@@ -1977,7 +1974,7 @@ def attempt_ticket_purchase(
                     "(verificar validação do passe/campos no ecrã).",
                     None,
                 )
-
+                
             # -----------------------------------------------------------------
             # E. Carruagem/lugar e resumo
             # -----------------------------------------------------------------
