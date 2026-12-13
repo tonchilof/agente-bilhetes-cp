@@ -1752,25 +1752,51 @@ def attempt_ticket_purchase(
                 print(f"[AVISO DOC] Não foi possível selecionar o tipo de documento: {exc}")
 
             def _fill_and_verify_input(target: Locator, val: str, label: str) -> bool:
+                expected = val.strip()
                 target.scroll_into_view_if_needed(timeout=3000)
                 target.click(timeout=4000)
                 target.fill("", timeout=3000)
-                target.fill(val, timeout=5000)
+                target.fill(expected, timeout=5000)
                 target.dispatch_event("input")
                 target.dispatch_event("change")
+                page.wait_for_timeout(150)
+
+                got = (target.input_value() or "").strip()
+                if got != expected:
+                    target.click(timeout=4000)
+                    page.keyboard.press("Control+A")
+                    page.keyboard.press("Backspace")
+                    target.press_sequentially(expected, delay=40)
+                    target.dispatch_event("input")
+                    target.dispatch_event("change")
+                    page.wait_for_timeout(150)
+                    got = (target.input_value() or "").strip()
+
                 target.press("Tab")
                 page.wait_for_timeout(300)
-                got = (target.input_value() or "").strip()
-                if got == val.strip():
+                got_after_tab = (target.input_value() or "").strip()
+                if got_after_tab == expected:
                     print(f"[FORM] '{label}' preenchido e confirmado.")
                     return True
                 return False
+
+            def _resolve_doc_input() -> Locator | None:
+                by_exact_id = page.locator("[id=':rj:']").first
+                if by_exact_id.count() > 0 and locator_visible(by_exact_id, 600):
+                    return by_exact_id
+                return find_doc_number_input(page)
+
+            def _resolve_extra_input() -> Locator | None:
+                by_exact_id = page.locator("[id=':rq:']").first
+                if by_exact_id.count() > 0 and locator_visible(by_exact_id, 600):
+                    return by_exact_id
+                return find_additional_info_input(page)
 
             page.wait_for_timeout(400)
             id_filled = False
             for _attempt in range(2):
                 try:
-                    doc_input = find_doc_number_input(page)
+                    doc_input = _resolve_doc_input()
                     if doc_input is not None and _fill_and_verify_input(
                         doc_input, passenger_id, "Número do documento de identificação"
                     ):
@@ -1838,13 +1864,13 @@ def attempt_ticket_purchase(
             page.wait_for_timeout(700)
             extra_confirmed = False
             for _attempt in range(3):
-                extra_info = find_additional_info_input(page)
+                extra_info = _resolve_extra_input()
                 if extra_info is None:
                     page.wait_for_timeout(400)
                     continue
                 try:
                     if _fill_and_verify_input(extra_info, pass_code, "Informação adicional"):
-                        extra_check = find_additional_info_input(page)
+                        extra_check = _resolve_extra_input()
                         if extra_check is None or (extra_check.input_value() or "").strip() == pass_code.strip():
                             extra_confirmed = True
                             print("[PASSE] Campo 'Informação adicional' confirmado com CP_PASS_CODE.")
@@ -1879,13 +1905,15 @@ def attempt_ticket_purchase(
                 pass
 
             # Revalidação final antes de testar o botão 'Avançar' (caso algum campo tenha sido limpo)
-            doc_final = find_doc_number_input(page)
-            if doc_final is not None and not (doc_final.input_value() or "").strip():
+            doc_final = _resolve_doc_input()
+            if doc_final is not None and (doc_final.input_value() or "").strip() != passenger_id.strip():
                 _fill_and_verify_input(doc_final, passenger_id, "Número do documento de identificação (revalida)")
 
-            extra_final = find_additional_info_input(page)
-            if extra_final is not None and not (extra_final.input_value() or "").strip():
+            extra_final = _resolve_extra_input()
+            if extra_final is not None and (extra_final.input_value() or "").strip() != pass_code.strip():
                 _fill_and_verify_input(extra_final, pass_code, "Informação adicional (revalida)")
+
+            
 
             advance_passenger_btn = find_visible_button(page, ["Avançar", "Continuar", "Seguinte"])
             if advance_passenger_btn is None:
