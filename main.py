@@ -1429,6 +1429,7 @@ def attempt_ticket_purchase(
     passenger_name = config["PASSENGER_NAME"]
     passenger_id = config["PASSENGER_ID_NUMBER"]
     passenger_email = config["PASSENGER_EMAIL"]
+    passenger_nif = get_config_value("PASSENGER_NIF")
 
     try:
         date_obj = datetime.strptime(trip_date, "%Y-%m-%d")
@@ -2046,7 +2047,7 @@ def attempt_ticket_purchase(
                             cand.press("Tab")
                             page.wait_for_timeout(300)
                             print("[PAGAMENTO] Email obrigatório preenchido em 'Dados para envio de bilhetes'.")
-                        else:
+                        elif passenger_nif:
                             cand.scroll_into_view_if_needed(timeout=3000)
                             cand.click(timeout=4000)
                             cand.fill(passenger_nif, timeout=5000)
