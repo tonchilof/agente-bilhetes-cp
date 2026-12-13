@@ -1413,7 +1413,6 @@ def attempt_ticket_purchase(
         "PASSENGER_NAME",
         "PASSENGER_ID_NUMBER",
         "PASSENGER_EMAIL",
-        "PASSENGER_NIF",
     )
     config = {name: get_config_value(name) for name in config_names}
     missing = [name for name, value in config.items() if not value]
@@ -1430,7 +1429,6 @@ def attempt_ticket_purchase(
     passenger_name = config["PASSENGER_NAME"]
     passenger_id = config["PASSENGER_ID_NUMBER"]
     passenger_email = config["PASSENGER_EMAIL"]
-    passenger_nif = config["PASSENGER_NIF"]
 
     try:
         date_obj = datetime.strptime(trip_date, "%Y-%m-%d")
@@ -1752,38 +1750,49 @@ def attempt_ticket_purchase(
             except Exception as exc:
                 print(f"[AVISO DOC] Não foi possível selecionar o tipo de documento: {exc}")
 
+            page.wait_for_timeout(400)
             id_filled = False
-            try:
-                doc_input = find_doc_number_input(page)
-                if doc_input is not None:
-                    doc_input.scroll_into_view_if_needed(timeout=3000)
-                    doc_input.click(timeout=4000)
-                    doc_input.fill(passenger_id, timeout=5000)
-                    doc_input.dispatch_event("input")
-                    doc_input.dispatch_event("change")
-                    doc_input.press("Tab")
-                    page.wait_for_timeout(250)
-                    if (doc_input.input_value() or "").strip():
-                        id_filled = True
-                        print("[DOC] Número de identificação preenchido no campo dedicado.")
+            for _attempt in range(2):
+                try:
+                    doc_input = find_doc_number_input(page)
+                    if doc_input is not None:
+                        doc_input.scroll_into_view_if_needed(timeout=3000)
+                        doc_input.click(timeout=4000)
+                        doc_input.fill(passenger_id, timeout=5000)
+                        doc_input.dispatch_event("input")
+                        doc_input.dispatch_event("change")
+                        doc_input.press("Tab")
+                        page.wait_for_timeout(300)
+                        if (doc_input.input_value() or "").strip() == passenger_id.strip():
+                            id_filled = True
+                            print("[DOC] Número de identificação preenchido e confirmado.")
+                            break
 
-                if not id_filled:
-                    visible_inputs = page.locator("input:visible")
-                    for idx in range(visible_inputs.count()):
-                        inp = visible_inputs.nth(idx)
-                        inp_type = (inp.get_attribute("type") or "").lower()
-                        if inp_type in ("text", "tel", "number", ""):
-                            curr_val = (inp.input_value() or "").strip()
-                            if not curr_val:
-                                inp.fill(passenger_id, timeout=5000)
-                                id_filled = True
-                                print(f"[DOC] Número de identificação preenchido no campo visível #{idx}.")
-                                break
-            except Exception as exc:
-                print(f"[AVISO DOC] Falha ao preencher número de identificação: {exc}")
+                    if not id_filled:
+                        visible_inputs = page.locator("input:visible")
+                        for idx in range(visible_inputs.count()):
+                            inp = visible_inputs.nth(idx)
+                            inp_type = (inp.get_attribute("type") or "").lower()
+                            if inp_type in ("text", "tel", "number", ""):
+                                curr_val = (inp.input_value() or "").strip()
+                                if not curr_val:
+                                    inp.click(timeout=4000)
+                                    inp.fill(passenger_id, timeout=5000)
+                                    inp.dispatch_event("input")
+                                    inp.dispatch_event("change")
+                                    inp.press("Tab")
+                                    page.wait_for_timeout(300)
+                                    if (inp.input_value() or "").strip() == passenger_id.strip():
+                                        id_filled = True
+                                        print(f"[DOC] Número de identificação preenchido e confirmado no campo visível #{idx}.")
+                                        break
+                    if id_filled:
+                        break
+                except Exception as exc:
+                    print(f"[AVISO DOC] Falha ao preencher número de identificação: {exc}")
 
             if not id_filled:
-                return False, "Não foi possível preencher o documento de identificação.", None
+                return False, "Não foi possível confirmar o preenchimento do documento de identificação.", None
 
             discount_selected = False
             try:
@@ -1838,10 +1847,14 @@ def attempt_ticket_purchase(
             if not discount_selected:
                 return False, "Não foi possível selecionar Passe Ferroviário Verde.", None
 
-            page.wait_for_timeout(500)
-            extra_info = find_additional_info_input(page)
-
-            if extra_info is not None:
+            # Aguardar estabilização após selecionar Passe Ferroviário Verde e confirmar 'Informação adicional'
+            page.wait_for_timeout(700)
+            extra_confirmed = False
+            for _attempt in range(3):
+                extra_info = find_additional_info_input(page)
+                if extra_info is None:
+                    page.wait_for_timeout(400)
+                    continue
                 try:
                     extra_info.scroll_into_view_if_needed(timeout=3000)
                     extra_info.click(timeout=4000)
@@ -1849,42 +1862,33 @@ def attempt_ticket_purchase(
                     extra_info.dispatch_event("input")
                     extra_info.dispatch_event("change")
                     extra_info.press("Tab")
-                    page.wait_for_timeout(300)
-                    print("[PASSE] Campo 'Informação adicional' preenchido com CP_PASS_CODE.")
+                    page.wait_for_timeout(400)
+
+                    # Re-localizar após o Tab/re-render e confirmar que o valor permaneceu gravado
+                    extra_check = find_additional_info_input(page)
+                    actual_extra = (
+                        (extra_check.input_value() if extra_check is not None else extra_info.input_value()) or ""
+                    ).strip()
+                    if actual_extra == pass_code.strip():
+                        extra_confirmed = True
+                        print("[PASSE] Campo 'Informação adicional' preenchido e confirmado com CP_PASS_CODE.")
+                        break
+                    print(
+                        f"[AVISO PASSE] Tentativa {_attempt + 1}: valor atual em 'Informação adicional' "
+                        f"é '{actual_extra}' (esperado: preenchido)."
+                    )
                 except Exception as exc:
-                    return False, f"Não foi possível preencher o código do passe: {exc}", None
-            else:
+                    print(f"[AVISO PASSE] Erro na tentativa {_attempt + 1} de preencher 'Informação adicional': {exc}")
+
+            if not extra_confirmed:
                 curr_body = " ".join((page.locator("body").inner_text(timeout=3000) or "").split())
                 if re.search(r"informa[çc][aã]o\s+adicional", curr_body, re.IGNORECASE):
                     return (
                         False,
-                        "O campo 'Informação adicional' aparece no ecrã, mas o respetivo <input> não foi localizado.",
+                        "Não foi possível confirmar que o campo 'Informação adicional' ficou preenchido com CP_PASS_CODE.",
                         None,
                     )
                 print("[PASSE] Campo 'Informação adicional' não presente neste ecrã; a prosseguir.")
-
-            # -----------------------------------------------------------------
-            # D2. País do NIF (Portugal) e Número de identificação fiscal
-            # -----------------------------------------------------------------
-            select_nif_country_portugal(page)
-            page.wait_for_timeout(500)
-
-            nif_input = find_nif_input(page)
-
-            if nif_input is not None:
-                try:
-                    nif_input.scroll_into_view_if_needed(timeout=3000)
-                    nif_input.click(timeout=4000)
-                    nif_input.fill(passenger_nif, timeout=5000)
-                    nif_input.dispatch_event("input")
-                    nif_input.dispatch_event("change")
-                    nif_input.press("Tab")
-                    page.wait_for_timeout(300)
-                    print("[NIF] Número de identificação fiscal preenchido.")
-                except Exception as exc:
-                    return False, f"Não foi possível preencher o NIF: {exc}", None
-            else:
-                print("[AVISO NIF] Campo 'Número de identificação fiscal' não localizado neste ecrã.")
 
             advance_passenger_btn = find_visible_button(page, ["Avançar", "Continuar", "Seguinte"])
             if advance_passenger_btn is None:
